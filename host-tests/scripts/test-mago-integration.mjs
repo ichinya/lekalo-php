@@ -23,15 +23,16 @@
 // Exit code 0 = every executed check passed.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const adapterRoot = join(root, "adapters", "php-laravel");
+const phpPackageRoot = realpathSync(join(root, "tests", "external", "lekalo-php"));
+const laravelPackageRoot = realpathSync(join(root, "tests", "external", "lekalo-php-laravel"));
 const fixtureRoot = join(root, "tests", "fixtures", "mago", "toolchain");
-const lock = JSON.parse(readFileSync(join(adapterRoot, "../../tests/external", "lekalo-php", "mago-toolchain.lock.json"), "utf8"));
+const lock = JSON.parse(readFileSync(join(phpPackageRoot, "mago-toolchain.lock.json"), "utf8"));
 const fail = (reason, detail) => {
   process.stderr.write(`${JSON.stringify({ ok: false, reason, detail }, null, 2)}\n`);
   process.exit(1);
@@ -51,9 +52,9 @@ function findPhp() {
   return null;
 }
 
-/** One bounded request/response exchange against the committed artifact. */
-function exchange(php, request, cwd = tmpdir(), extraArgs = []) {
-  const result = spawnSync(php, [join(adapterRoot, "adapter.php"), ...extraArgs], {
+/** One bounded request/response exchange against the candidate artifact. */
+function exchange(php, artifactPath, request, cwd = tmpdir(), extraArgs = []) {
+  const result = spawnSync(php, [artifactPath, ...extraArgs], {
     cwd,
     encoding: "utf8",
     timeout: 60_000,
@@ -88,8 +89,26 @@ const request = (operation, extra = {}) => {
 // ---------------------------------------------------------------------------
 
 function runFakeSuite(php) {
+  // Compose the candidate lekalo-php runtime with the pinned Laravel rules
+  // package into a disposable artifact so candidate src/ changes are exercised
+  // directly rather than pinned against an older prebuilt compat/adapter.php.
+  const composedDir = mkdtempSync(join(tmpdir(), "lekalo-php-composed-"));
+  const artifactPath = join(composedDir, "adapter.php");
+  const buildArgs = [
+    "-n",
+    join(phpPackageRoot, "build.php"),
+    "--runtime", phpPackageRoot,
+    "--rules", laravelPackageRoot,
+    "--id", "lekalo-target-php-laravel",
+    "--target", "php-laravel",
+    "--output", artifactPath,
+  ];
+  try {
+  const buildOut = spawnSync(php, buildArgs, { cwd: phpPackageRoot, encoding: "utf8", timeout: 120_000 });
+  if (buildOut.status !== 0) fail("build-compose", buildOut.stderr ?? buildOut.stdout);
+
   // 1. Describe: the honest no-evidence composition, in-envelope.
-  const described = exchange(php, request("describe"));
+  const described = exchange(php, artifactPath, request("describe"));
   if (described.capabilities.adapter.id !== "lekalo-target-php-laravel") {
     fail("describe-identity", described.capabilities.adapter.id);
   }
@@ -105,7 +124,7 @@ function runFakeSuite(php) {
 
   // 2. Validate with no receipt: unavailable → no claims either way.
   const validateRequest = request("validate", { ir_path: ".lekalo/ir/planner.json" });
-  const unavailable = exchange(php, validateRequest);
+  const unavailable = exchange(php, artifactPath, validateRequest);
   if (unavailable.status !== "ok" || unavailable.result.findings.length !== 0) {
     fail("unavailable-validate", JSON.stringify(unavailable).slice(0, 300));
   }
@@ -172,7 +191,7 @@ function runFakeSuite(php) {
       fixes: [],
     };
     writeFileSync(join(states, ".lekalo/import/mago/receipt.json"), JSON.stringify(document));
-    const response = exchange(php, stateRequestBase(), states);
+    const response = exchange(php, artifactPath, stateRequestBase(), states);
     if (!stateExpectations[state](response)) {
       fail(`state-${state}-wire`, JSON.stringify(response).slice(0, 300));
     }
@@ -182,19 +201,18 @@ function runFakeSuite(php) {
   step("validate-unavailable-staged", { states: ["ok", "failed", "incompatible"] });
 
   // 3. The fake gate drives the same gates with staged evidence by
-  //    running the kernel suites (which inject fakes through the same
-  //    decoder) — the unit suites cover ok/incompatible/failed.
-  // Stage 4 (issue #241): the protocol and analyzer suites live in the
-  // external lekalo-php package; the process suite stays beside the
-  // transitional unified artifact.
+  //    running the candidate kernel suites (which inject fakes through the
+  //    same decoder) — the unit suites cover ok/incompatible/failed,
+  //    reproducible composition, and runtime contract checks.
   const suites = [
-    "../../tests/external/lekalo-php/tests/protocol.php",
-    "tests/process.php",
-    "../../tests/external/lekalo-php/tests/analyzer.php",
+    "tests/protocol.php",
+    "tests/analyzer.php",
+    "tests/composition.php",
+    "tests/runtime.php",
   ];
   for (const suite of suites) {
-    const outcome = spawnSync(php, ["-n", join(adapterRoot, suite)], {
-      cwd: adapterRoot,
+    const outcome = spawnSync(php, ["-n", join(phpPackageRoot, suite)], {
+      cwd: composedDir,
       encoding: "utf8",
       timeout: 120_000,
     });
@@ -206,15 +224,15 @@ function runFakeSuite(php) {
     step("php-suite", { suite, checks: summary.checks });
   }
 
-  // 4. Packaging: the artifact embeds the toolchain lock identity
-  //    (upgrade custody), and the committed bytes match the
-  //    deterministic rebuild.
-  const buildCheck = spawnSync(php, ["-n", join(adapterRoot, "build.php"), "--check"], {
-    cwd: adapterRoot,
+  // 4. Packaging: the candidate artifact embeds the toolchain lock identity
+  //    (upgrade custody), and deterministic rebuild matches byte-for-byte.
+  const buildCheck = spawnSync(php, [...buildArgs, "--check"], {
+    cwd: phpPackageRoot,
     encoding: "utf8",
+    timeout: 120_000,
   });
   if (buildCheck.status !== 0) fail("build-check", buildCheck.stderr ?? buildCheck.stdout);
-  const artifactBytes = readFileSync(join(adapterRoot, "adapter.php"));
+  const artifactBytes = readFileSync(artifactPath);
   const artifactText = artifactBytes.toString("utf8");
   const pinnedVersion = lock.tool.version;
   if (!artifactText.includes(`const MAGO_PINNED_TOOL_VERSION = '${pinnedVersion}';`)) {
@@ -241,7 +259,7 @@ function runFakeSuite(php) {
   //    envelope). We assert through the raw process, not the exchange
   //    helper, because a refusal is exactly the expected outcome.
   const malicious = request("validate", { ir_path: ".lekalo/ir/planner.json", fix: "apply", apply: true });
-  const refusal = spawnSync(php, [join(adapterRoot, "adapter.php")], {
+  const refusal = spawnSync(php, [artifactPath], {
     cwd: tmpdir(),
     encoding: "utf8",
     timeout: 60_000,
@@ -251,6 +269,9 @@ function runFakeSuite(php) {
     fail("apply-must-be-unrepresentable", `status=${refusal.status} stdout=${String(refusal.stdout).slice(0, 120)}`);
   }
   step("no-apply-surface", {});
+  } finally {
+    rmSync(composedDir, { recursive: true, force: true });
+  }
 }
 
 // ---------------------------------------------------------------------------
