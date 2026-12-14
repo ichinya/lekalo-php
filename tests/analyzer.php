@@ -186,6 +186,34 @@ $unknown['diagnostics'][0]['original_code'] = 'some-new-upstream-code';
 $decodedUnknown = mago_decode_receipt(receipt_json($unknown));
 check($decodedUnknown['diagnostics'][0]['original_code'] === 'some-new-upstream-code', 'unknown codes keep their identity under the generic rule');
 
+// Relation producers accept core tools, generic *-extension tokens, and registered provider ids.
+require_once __DIR__ . '/../src/provider.php';
+$extProducer = receipt_body();
+$extProducer['relations'][0]['producer'] = 'laravel-extension';
+check(mago_decode_receipt(receipt_json($extProducer))['relations'][0]['producer'] === 'laravel-extension', 'legacy laravel-extension relation producer accepted');
+$symfonyExt = receipt_body();
+$symfonyExt['relations'][0]['producer'] = 'symfony-extension';
+check(mago_decode_receipt(receipt_json($symfonyExt))['relations'][0]['producer'] === 'symfony-extension', 'generic framework extension relation producer accepted');
+$badProducer = receipt_body();
+$badProducer['relations'][0]['producer'] = 'unregistered-tool';
+$refusedProducer = false;
+try {
+    mago_decode_receipt(receipt_json($badProducer));
+} catch (ReceiptRefusal $refusal) {
+    $refusedProducer = $refusal->getMessage() === 'relation:producer';
+}
+check($refusedProducer, 'unregistered non-extension relation producer refused');
+lekalo_provider_register([
+    'id' => 'lekalo-php-custom',
+    'version' => '0.1.0',
+    'api' => PROVIDER_API_SCHEMA_VERSION,
+    'capabilities' => [],
+    'hooks' => [],
+]);
+$providerProducer = receipt_body();
+$providerProducer['relations'][0]['producer'] = 'lekalo-php-custom';
+check(mago_decode_receipt(receipt_json($providerProducer))['relations'][0]['producer'] === 'lekalo-php-custom', 'provider-registered relation producer accepted');
+
 // ---------------------------------------------------------------------------
 // 2. Analysis states: unavailable ≠ incompatible ≠ failed ≠ ok.
 // ---------------------------------------------------------------------------

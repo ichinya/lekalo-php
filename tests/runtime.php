@@ -1,0 +1,484 @@
+<?php
+/**
+ * Unit and process-level tests for `runtime/check.php` and
+ * `runtime/attribute-routes.php` (target.version, Laravel static routes,
+ * Symfony attribute controllers, multi-reader packs, directory prefix matching,
+ * and source.declarations/v1).
+ */
+declare(strict_types=1);
+
+$checks = 0;
+$failed = [];
+
+function check(bool $ok, string $label): void
+{
+    global $checks, $failed;
+    ++$checks;
+    if (!$ok) {
+        $failed[] = $label;
+        fwrite(STDERR, "FAIL {$label}\n");
+    }
+}
+
+function invoke_runtime(string $operation, array $input = []): array
+{
+    $script = dirname(__DIR__) . '/runtime/check.php';
+    $request = [
+        'protocol' => 'lekalo/runtime/v1',
+        'request_id' => 'sha256:' . str_repeat('a', 64),
+        'operation' => $operation,
+        'input' => (object) $input,
+    ];
+    $process = proc_open(
+        [PHP_BINARY, '-n', $script],
+        [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+        $pipes
+    );
+    if (!is_resource($process)) {
+        throw new RuntimeException('runtime-spawn-failed');
+    }
+    fwrite($pipes[0], json_encode($request, JSON_THROW_ON_ERROR));
+    fclose($pipes[0]);
+    $stdout = stream_get_contents($pipes[1]);
+    $stderr = stream_get_contents($pipes[2]);
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    $code = proc_close($process);
+    return [
+        'code' => $code,
+        'stdout' => (string) $stdout,
+        'stderr' => (string) $stderr,
+        'body' => $code === 0 ? json_decode((string) $stdout, true, 512, JSON_THROW_ON_ERROR) : null,
+    ];
+}
+
+function laravel_pack(string $id = 'lekalo-php-laravel', array $files = ['routes/web.php', 'routes/api.php']): array
+{
+    return [
+        'id' => $id,
+        'version' => '0.3.0',
+        'digest' => 'sha256:' . str_repeat('1', 64),
+        'rules' => [
+            'schema' => 'lekalo/contract-rules/v1',
+            'requires' => ['http.routes/v1'],
+            'bindings' => [
+                'php.static-router/v1' => [
+                    'files' => $files,
+                    'class' => 'Illuminate\\Support\\Facades\\Route',
+                    'methods' => [
+                        'get' => 'GET',
+                        'post' => 'POST',
+                        'put' => 'PUT',
+                        'patch' => 'PATCH',
+                        'delete' => 'DELETE',
+                        'options' => 'OPTIONS',
+                    ],
+                ],
+            ],
+            'checks' => [['id' => 'routes-check', 'schema' => ['type' => 'object']]],
+        ],
+    ];
+}
+
+function symfony_pack(string $id = 'lekalo-php-symfony', array $files = ['src/Controller/'], array $extra = []): array
+{
+    return [
+        'id' => $id,
+        'version' => '0.1.0',
+        'digest' => 'sha256:' . str_repeat('2', 64),
+        'rules' => [
+            'schema' => 'lekalo/contract-rules/v1',
+            'requires' => ['http.routes/v1'],
+            'bindings' => [
+                'php.attribute-router/v1' => array_merge([
+                    'class' => 'Symfony\\Component\\Routing\\Attribute\\Route',
+                    'files' => $files,
+                ], $extra),
+            ],
+            'checks' => [['id' => 'attr-routes', 'schema' => ['type' => 'object']]],
+        ],
+    ];
+}
+
+function decl_pack(string $id = 'php-declarations'): array
+{
+    return [
+        'id' => $id,
+        'version' => '0.1.0',
+        'digest' => 'sha256:' . str_repeat('3', 64),
+        'rules' => [
+            'schema' => 'lekalo/contract-rules/v1',
+            'requires' => ['source.declarations/v1'],
+            'checks' => [['id' => 'decls', 'schema' => ['type' => 'object']]],
+        ],
+    ];
+}
+
+// --- 1. describe contract (strictly lekalo/runtime/v1 fields) ----------------
+
+$desc = invoke_runtime('describe');
+check($desc['code'] === 0 && $desc['stderr'] === '', 'describe exits cleanly');
+$descResult = $desc['body']['result'] ?? [];
+$descKeys = array_keys($descResult);
+sort($descKeys);
+check($descKeys === ['capabilities', 'id', 'operations', 'rules_api', 'version'], 'describe has strict protocol key set');
+check($descResult['id'] === 'lekalo-php' && $descResult['version'] === '0.3.0', 'describe identity matches manifest');
+check(in_array('http.routes/v1', $descResult['capabilities'], true), 'describe advertises http.routes/v1');
+check(in_array('source.declarations/v1', $descResult['capabilities'], true), 'describe advertises source.declarations/v1');
+check($descResult['operations'] === ['check', 'target.version'], 'describe advertises check and target.version');
+
+// --- 2. target.version semantics ---------------------------------------------
+
+$currentMinor = PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION;
+$nextMinor = PHP_MAJOR_VERSION . '.' . (PHP_MINOR_VERSION + 1);
+$supportedVersions = ['8.0', $currentMinor, PHP_VERSION];
+if (PHP_MINOR_VERSION >= 4) {
+    $supportedVersions = array_merge($supportedVersions, ['8.1', '8.2', '8.3', '8.4']);
+}
+foreach (array_unique($supportedVersions) as $ver) {
+    $reply = invoke_runtime('target.version', ['version' => $ver]);
+    check(
+        $reply['code'] === 0 && ($reply['body']['result'] ?? null) === ['version' => $ver, 'supported' => true],
+        "target.version accepts {$ver} on PHP " . PHP_VERSION
+    );
+}
+
+$rejectedVersions = ['7.4', $nextMinor, '9.0', '99.0', '8', $currentMinor . '.999', '08.0', '8.0.x', '', 'invalid'];
+foreach ($rejectedVersions as $ver) {
+    $reply = invoke_runtime('target.version', ['version' => $ver]);
+    check(
+        $reply['code'] === 0 && ($reply['body']['result'] ?? null) === ['version' => $ver, 'supported' => false],
+        "target.version rejects {$ver} on PHP " . PHP_VERSION
+    );
+}
+
+// target_version=8.0 accepts valid PHP 8.0 code and rejects PHP 8.1+ enum/readonly tokens.
+$php80Clean = invoke_runtime('check', [
+    'component' => 'app',
+    'target_version' => '8.0',
+    'files' => [['path' => 'src/Clean.php', 'digest' => 'sha256:0', 'content' => "<?php\nfinal class Clean { public function ok(): string { return 'ok'; } }\n"]],
+    'rules' => [decl_pack()],
+]);
+check(($php80Clean['body']['result']['state'] ?? null) === 'complete', 'target_version 8.0 accepts valid PHP 8.0 code');
+
+$php80Enum = invoke_runtime('check', [
+    'component' => 'app',
+    'target_version' => '8.0',
+    'files' => [['path' => 'src/Status.php', 'digest' => 'sha256:0', 'content' => "<?php\nenum Status: string { case Ok = 'ok'; }\n"]],
+    'rules' => [decl_pack()],
+]);
+check(($php80Enum['body']['result']['state'] ?? null) === 'partial', 'target_version 8.0 rejects PHP 8.1 enum syntax');
+
+$php80Readonly = invoke_runtime('check', [
+    'component' => 'app',
+    'target_version' => '8.0',
+    'files' => [['path' => 'src/Dto.php', 'digest' => 'sha256:0', 'content' => "<?php\nclass Dto { public readonly string \$id; }\n"]],
+    'rules' => [decl_pack()],
+]);
+check(($php80Readonly['body']['result']['state'] ?? null) === 'partial', 'target_version 8.0 rejects PHP 8.1 readonly syntax');
+
+if (PHP_VERSION_ID >= 80100) {
+    $php81Enum = invoke_runtime('check', [
+        'component' => 'app',
+        'target_version' => '8.1',
+        'files' => [['path' => 'src/Status.php', 'digest' => 'sha256:0', 'content' => "<?php\nenum Status: string { case Ok = 'ok'; }\n"]],
+        'rules' => [decl_pack()],
+    ]);
+    check(($php81Enum['body']['result']['state'] ?? null) === 'complete', 'target_version 8.1 accepts PHP 8.1 enum syntax');
+}
+
+// --- 3. Real-world Laravel static routes -------------------------------------
+
+$laravelApi = <<<'PHP'
+<?php
+declare(strict_types=1);
+
+use App\Http\Controllers\{UserController, OrderController};
+use Illuminate\Support\Facades\Route;
+
+// Helper function and non-route statements should be skipped cleanly.
+function api_meta(): array {
+    return ['v' => 1];
+}
+$meta = api_meta();
+
+Route::get('/health', fn () => ['ok' => true])->name('health');
+
+Route::get('/users', [UserController::class, 'index'])
+    ->name('users.index')
+    ->middleware('auth');
+
+Route::post('/users', [UserController::class, 'store'])
+    ->middleware(['auth', 'verified'])
+    ->withoutMiddleware(['throttle'])
+    ->name('users.store');
+
+Route::prefix('/api')->group(function () {
+    Route::middleware(['auth'])->prefix('/v1')->group(function () {
+        Route::get('/orders', [OrderController::class, 'index'])->name('orders.index');
+        Route::get('/orders/{id}', [OrderController::class, 'show'])->where('id', '[0-9]+');
+    });
+});
+
+Route::group(['prefix' => '/v2', 'middleware' => ['auth']], function () {
+    Route::delete('/items/{id}', 'ItemController@destroy')->name('items.destroy');
+});
+
+Route::middleware('auth')->get('/profile', [UserController::class, 'profile']);
+PHP;
+
+$laravelReply = invoke_runtime('check', [
+    'component' => 'api',
+    'files' => [
+        ['path' => 'routes/api.php', 'digest' => 'sha256:0', 'content' => $laravelApi],
+    ],
+    'rules' => [laravel_pack()],
+]);
+check(($laravelReply['body']['result']['state'] ?? null) === 'complete', 'real-world routes/api.php completes');
+$extractedLaravel = $laravelReply['body']['result']['facts']['lekalo-php-laravel']['routes-check']['routes'] ?? [];
+$expectedLaravel = [
+    ['method' => 'GET', 'path' => '/api/v1/orders'],
+    ['method' => 'GET', 'path' => '/api/v1/orders/{id}'],
+    ['method' => 'GET', 'path' => '/health'],
+    ['method' => 'GET', 'path' => '/profile'],
+    ['method' => 'GET', 'path' => '/users'],
+    ['method' => 'POST', 'path' => '/users'],
+    ['method' => 'DELETE', 'path' => '/v2/items/{id}'],
+];
+check($extractedLaravel === $expectedLaravel, 'real-world Laravel routes, prefixes, groups, and chains extracted accurately');
+
+// Honest rejection of computed/dynamic route paths, prefixes, and conditional routes.
+$badLaravelCases = [
+    'variable-path' => "<?php use Illuminate\\Support\\Facades\\Route; Route::get(\$path, fn () => 'ok');",
+    'concat-path' => "<?php use Illuminate\\Support\\Facades\\Route; Route::get('/a' . '/b', fn () => 'ok');",
+    'interpolated-path' => "<?php use Illuminate\\Support\\Facades\\Route; Route::get(\"/users/\$id\", fn () => 'ok');",
+    'dynamic-prefix' => "<?php use Illuminate\\Support\\Facades\\Route; Route::prefix(\$p)->group(function () { Route::get('/x', fn () => 'ok'); });",
+    'dynamic-group-prefix' => "<?php use Illuminate\\Support\\Facades\\Route; Route::group(['prefix' => \$p], function () { Route::get('/x', fn () => 'ok'); });",
+    'conditional-route' => "<?php use Illuminate\\Support\\Facades\\Route; if (\$flag) { Route::get('/secret', fn () => 'ok'); }",
+];
+foreach ($badLaravelCases as $name => $src) {
+    $res = invoke_runtime('check', [
+        'component' => 'api',
+        'files' => [['path' => 'routes/api.php', 'digest' => 'sha256:0', 'content' => $src]],
+        'rules' => [laravel_pack()],
+    ]);
+    check(($res['body']['result']['state'] ?? null) === 'partial', "Laravel rejects {$name} honestly");
+}
+
+// --- 4. Real-world Symfony attribute controllers -----------------------------
+
+$symfonyController = <<<'PHP'
+<?php
+declare(strict_types=1);
+
+namespace App\Controller;
+
+use App\Service\UserService;
+use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
+use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\Routing\Attribute\Route;
+use Symfony\Component\Security\Http\Attribute\IsGranted;
+
+#[Route('/api/v1')]
+#[IsGranted('ROLE_USER')]
+final class UserController extends AbstractController
+{
+    public const VERSION = 1;
+    private string $tag = 'users';
+
+    public function __construct(
+        private UserService $users,
+    ) {}
+
+    #[Route('/users', name: 'users_list', methods: ['GET'])]
+    #[IsGranted('ROLE_VIEW')]
+    public function index(): JsonResponse
+    {
+        return $this->format($this->tag);
+    }
+
+    #[Route(methods: 'POST', path: '/users', name: 'users_create')]
+    public function create(): JsonResponse
+    {
+        return $this->format('created');
+    }
+
+    #[Route('/users/{id}', 'users_show')]
+    public function show(int $id): ?JsonResponse
+    {
+        return null;
+    }
+
+    private function format(string $label): JsonResponse
+    {
+        return new JsonResponse(['label' => $label]);
+    }
+}
+PHP;
+
+$invokableController = <<<'PHP'
+<?php
+namespace App\Controller;
+
+use Symfony\Component\Routing\Attribute\Route;
+
+#[Route('/health', methods: ['GET'])]
+final class HealthController
+{
+    public function __invoke(): array
+    {
+        return ['status' => 'ok'];
+    }
+}
+PHP;
+
+$symfonyReply = invoke_runtime('check', [
+    'component' => 'app',
+    'files' => [
+        ['path' => 'src/Controller/UserController.php', 'digest' => 'sha256:0', 'content' => $symfonyController],
+        ['path' => 'src/Controller/HealthController.php', 'digest' => 'sha256:0', 'content' => $invokableController],
+        ['path' => 'src/Controller/README.md', 'digest' => 'sha256:0', 'content' => '# ignore non-php'],
+    ],
+    'rules' => [symfony_pack()],
+]);
+check(($symfonyReply['body']['result']['state'] ?? null) === 'complete', 'real-world Symfony controllers complete');
+$extractedSymfony = $symfonyReply['body']['result']['facts']['lekalo-php-symfony']['attr-routes']['routes'] ?? [];
+$expectedSymfony = [
+    ['method' => 'GET', 'path' => '/api/v1/users'],
+    ['method' => 'POST', 'path' => '/api/v1/users'],
+    ['method' => 'GET', 'path' => '/api/v1/users/{id}'],
+    ['method' => 'GET', 'path' => '/health'],
+];
+check($extractedSymfony === $expectedSymfony, 'Symfony class prefix, constructors, helper methods, non-route attrs, and invokable controller work');
+
+// Custom attribute binding keys (`path_arg`, `methods_arg`, `default_methods`).
+$customAttrSource = <<<'PHP'
+<?php
+use Acme\Http\Endpoint;
+
+class RpcController
+{
+    #[Endpoint(uri: '/rpc/ping')]
+    public function ping(): void {}
+
+    #[Endpoint(verb: ['PUT', 'PATCH'], uri: '/rpc/item')]
+    public function update(): void {}
+}
+PHP;
+$customAttrReply = invoke_runtime('check', [
+    'component' => 'rpc',
+    'files' => [['path' => 'src/Rpc/RpcController.php', 'digest' => 'sha256:0', 'content' => $customAttrSource]],
+    'rules' => [symfony_pack('acme-rpc', ['src/Rpc/'], [
+        'class' => 'Acme\\Http\\Endpoint',
+        'path_arg' => 'uri',
+        'methods_arg' => 'verb',
+        'default_methods' => ['POST'],
+    ])],
+]);
+check(($customAttrReply['body']['result']['state'] ?? null) === 'complete', 'custom attribute binding keys complete');
+check(
+    ($customAttrReply['body']['result']['facts']['acme-rpc']['attr-routes']['routes'] ?? []) === [
+        ['method' => 'PATCH', 'path' => '/rpc/item'],
+        ['method' => 'PUT', 'path' => '/rpc/item'],
+        ['method' => 'POST', 'path' => '/rpc/ping'],
+    ],
+    'custom path_arg, methods_arg, and default_methods honored'
+);
+
+if (PHP_VERSION_ID >= 80200) {
+    $readonlyCtrl = "<?php\nuse Symfony\\Component\\Routing\\Attribute\\Route;\nfinal readonly class ReadonlyCtrl { #[Route('/ro')] public function index(): void {} }\n";
+    $roReply = invoke_runtime('check', [
+        'component' => 'app',
+        'files' => [['path' => 'src/Controller/ReadonlyCtrl.php', 'digest' => 'sha256:0', 'content' => $readonlyCtrl]],
+        'rules' => [symfony_pack()],
+    ]);
+    check(($roReply['body']['result']['facts']['lekalo-php-symfony']['attr-routes']['routes'] ?? []) === [['method' => 'GET', 'path' => '/ro']], 'PHP 8.2 readonly controller class supported');
+}
+
+// --- 5. Combined multi-reader packs + directory prefix + source.declarations/v1 ---
+
+$declSource = <<<'PHP'
+<?php
+namespace App\Domain;
+
+interface Auditable {
+    public function auditId(): string;
+}
+
+trait HasTimestamps {
+    public function touch(): void {}
+}
+
+function make_label(string $name): string {
+    return "item:{$name}";
+}
+
+final class Order implements Auditable {
+    use HasTimestamps;
+
+    public function auditId(): string {
+        $anon = new class {
+            public function ignoredMethod(): void {}
+        };
+        $fn = function () { return 1; };
+        return self::class;
+    }
+}
+PHP;
+
+$combinedReply = invoke_runtime('check', [
+    'component' => 'hybrid',
+    'files' => [
+        ['path' => 'routes/api.php', 'digest' => 'sha256:0', 'content' => "<?php use Illuminate\\Support\\Facades\\Route; Route::get('/laravel', fn () => 'ok');"],
+        ['path' => 'routes/admin.php', 'digest' => 'sha256:0', 'content' => "<?php use Illuminate\\Support\\Facades\\Route; Route::post('/admin', fn () => 'ok');"],
+        ['path' => 'src/Controller/HealthController.php', 'digest' => 'sha256:0', 'content' => $invokableController],
+        ['path' => 'src/Domain/Order.php', 'digest' => 'sha256:0', 'content' => $declSource],
+    ],
+    'rules' => [
+        laravel_pack('laravel-api', ['routes/api.php']),
+        laravel_pack('laravel-all', ['routes/']),
+        symfony_pack('symfony-ctrl', ['src/Controller/']),
+        decl_pack('php-decls'),
+    ],
+]);
+check(($combinedReply['body']['result']['state'] ?? null) === 'complete', 'combined static + attribute + declarations packs complete without conflicting-reader');
+$combinedFacts = $combinedReply['body']['result']['facts'] ?? [];
+check(
+    ($combinedFacts['laravel-api']['routes-check']['routes'] ?? []) === [['method' => 'GET', 'path' => '/laravel']],
+    'laravel-api pack sees only routes/api.php'
+);
+check(
+    ($combinedFacts['laravel-all']['routes-check']['routes'] ?? []) === [
+        ['method' => 'POST', 'path' => '/admin'],
+        ['method' => 'GET', 'path' => '/laravel'],
+    ],
+    'laravel-all pack matches routes/ directory prefix'
+);
+check(
+    ($combinedFacts['symfony-ctrl']['attr-routes']['routes'] ?? []) === [['method' => 'GET', 'path' => '/health']],
+    'symfony-ctrl pack sees only src/Controller/'
+);
+$orderDecls = array_values(array_filter(
+    $combinedFacts['php-decls']['decls']['declarations'] ?? [],
+    static fn (array $d): bool => $d['path'] === 'src/Domain/Order.php'
+));
+check(
+    $orderDecls === [
+        ['path' => 'src/Domain/Order.php', 'kind' => 'interface', 'name' => 'Auditable'],
+        ['path' => 'src/Domain/Order.php', 'kind' => 'method', 'name' => 'auditId'],
+        ['path' => 'src/Domain/Order.php', 'kind' => 'trait', 'name' => 'HasTimestamps'],
+        ['path' => 'src/Domain/Order.php', 'kind' => 'method', 'name' => 'touch'],
+        ['path' => 'src/Domain/Order.php', 'kind' => 'function', 'name' => 'make_label'],
+        ['path' => 'src/Domain/Order.php', 'kind' => 'class', 'name' => 'Order'],
+        ['path' => 'src/Domain/Order.php', 'kind' => 'method', 'name' => 'auditId'],
+    ],
+    'source.declarations/v1 extracts interface, trait, function, class, and method while skipping closures and anonymous classes'
+);
+
+fwrite(STDOUT, json_encode([
+    'suite' => 'php-runtime',
+    'checks' => $checks,
+    'failures' => count($failed),
+    'failed' => $failed,
+]) . "\n");
+exit($failed === [] ? 0 : 1);
