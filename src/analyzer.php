@@ -442,6 +442,20 @@ function mago_decode_symbol(mixed $item): array
     return $item;
 }
 
+function mago_valid_relation_producer(mixed $producer): bool
+{
+    if (!is_string($producer)) {
+        return false;
+    }
+    if (in_array($producer, ['mago', 'lekalo'], true)) {
+        return true;
+    }
+    if (function_exists('lekalo_provider_registry') && array_key_exists($producer, lekalo_provider_registry())) {
+        return true;
+    }
+    return (bool) preg_match('/^[a-z][a-z0-9-]{0,53}-extension$/D', $producer);
+}
+
 /**
  * One relation row: typed endpoint pair with explicit confidence and
  * provenance. Unresolved endpoints are refused here; uncertainty is
@@ -475,7 +489,7 @@ function mago_decode_relation(mixed $item): array
     if (!in_array($item['confidence'], ['exact', 'high', 'medium', 'low', 'unknown'], true)) {
         throw new ReceiptRefusal('relation:confidence');
     }
-    if (!in_array($item['producer'], ['mago', 'laravel-extension', 'lekalo'], true)) {
+    if (!mago_valid_relation_producer($item['producer'])) {
         throw new ReceiptRefusal('relation:producer');
     }
     if (array_key_exists('derivation', $item)

@@ -267,8 +267,46 @@ function lekalo_provider_lint_classifies_model(string $resolvedBase): bool
         && $resolvedBase === $facts['model_base'];
 }
 
-/** Whether observer-effect lint semantics have a provider behind them. */
-function lekalo_provider_lint_observer_semantics(): bool
+/**
+ * Observer-effect lint semantics declared by the registered lint
+ * provider, or false when absent/disabled. Returns
+ * `['register' => ..., 'trigger' => ..., 'callback' => ...]` when the
+ * provider supplies observer hook method names. Legacy providers that
+ * declare `lint.framework-semantics` without an `'observer'` entry (or
+ * with `'observer' => true`) fall back to the legacy defaults.
+ *
+ * @return array{register: string, trigger: string, callback: string}|false
+ */
+function lekalo_provider_lint_observer_semantics(): array|false
 {
-    return lekalo_provider_capability('lint.framework-semantics') !== null;
+    $facts = lekalo_provider_lint_facts();
+    if ($facts === null) {
+        return false;
+    }
+    if (!array_key_exists('observer', $facts) || $facts['observer'] === true) {
+        return ['register' => 'observe', 'trigger' => 'save', 'callback' => 'saved'];
+    }
+    if ($facts['observer'] === false || $facts['observer'] === null) {
+        return false;
+    }
+    $observer = $facts['observer'];
+    if (!is_array($observer)) {
+        throw new RequestRefusal('provider-descriptor');
+    }
+    $keys = ['callback', 'register', 'trigger'];
+    $actual = array_keys($observer);
+    sort($actual, SORT_STRING);
+    if ($actual !== $keys) {
+        throw new RequestRefusal('provider-descriptor');
+    }
+    foreach ($keys as $key) {
+        if (!is_string($observer[$key]) || !preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $observer[$key])) {
+            throw new RequestRefusal('provider-descriptor');
+        }
+    }
+    return [
+        'register' => $observer['register'],
+        'trigger' => $observer['trigger'],
+        'callback' => $observer['callback'],
+    ];
 }

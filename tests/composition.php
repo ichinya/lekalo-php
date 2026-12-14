@@ -183,6 +183,14 @@ PHP;
     unset($registry['runner-three']);
     lekalo_provider_register(provider('runner-duplicate', ['scenario.runners' => static fn(): array => ['runners' => ['one' => []]]]));
     refuses(fn() => lekalo_provider_scenario_runner_table(), 'provider-runner-conflict', 'duplicate runner refused');
+
+    // Run the standalone runtime contract test suite in a child process.
+    $runtimeSuite = child([__DIR__ . '/runtime.php']);
+    $runtimeSummary = json_decode($runtimeSuite['stdout'], true);
+    check(
+        $runtimeSuite['code'] === 0 && $runtimeSuite['stderr'] === '' && ($runtimeSummary['failures'] ?? 1) === 0,
+        'runtime check and attribute-routes suite passes'
+    );
 } finally { remove_tree($temp); }
 
 fwrite(STDOUT, json_encode(['suite' => 'php-package-composition', 'checks' => $checks, 'failures' => count($failed), 'failed' => $failed]) . "\n");

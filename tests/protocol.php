@@ -411,7 +411,114 @@ check(lekalo_provider_default_scenario_runner() === 'testo-fixture', 'the defaul
 // The lint facts classify the provider's model base and nothing else.
 check(lekalo_provider_lint_classifies_model('Synthetic\\Framework\\Model'), 'the fixture model base classifies through the provider');
 check(!lekalo_provider_lint_classifies_model('App\\Model'), 'an unrelated base class does not classify');
-check(lekalo_provider_lint_observer_semantics(), 'observer lint semantics have a provider');
+$observerSemantics = lekalo_provider_lint_observer_semantics();
+check(is_array($observerSemantics) && $observerSemantics === ['register' => 'observe', 'trigger' => 'save', 'callback' => 'saved'], 'legacy provider falls back to default observer semantics');
+
+// Custom observer semantics, explicit opt-out, and malformed observer shapes.
+$registryRef = &lekalo_provider_registry();
+$savedRegistry = $registryRef;
+$registryRef = [];
+lekalo_provider_register([
+    'id' => 'synthetic-custom-lint',
+    'version' => '0.1.0',
+    'api' => PROVIDER_API_SCHEMA_VERSION,
+    'capabilities' => ['lint.framework-semantics' => 'partial'],
+    'hooks' => [
+        'lint.framework-semantics' => static fn (): array => [
+            'model_base' => 'Acme\\Orm\\Record',
+            'observer' => ['register' => 'listen', 'trigger' => 'persist', 'callback' => 'persisted'],
+        ],
+    ],
+]);
+check(
+    lekalo_provider_lint_observer_semantics() === ['register' => 'listen', 'trigger' => 'persist', 'callback' => 'persisted'],
+    'provider-declared observer semantics pass through intact'
+);
+
+require_once __DIR__ . '/../src/ai-lint.php';
+$lintTmp = sys_get_temp_dir() . '/lekalo-custom-lint-' . getmypid();
+if (!is_dir($lintTmp . '/app')) {
+    mkdir($lintTmp . '/app', 0777, true);
+}
+$lintSource = <<<'PHP'
+<?php
+use Acme\Orm\Record;
+class Order extends Record {}
+class OrderListener { public function persisted(Order $o) { $o->status = 'done'; } }
+Order::listen(OrderListener::class);
+class Actions { public function submit(Order $o) { $o->persist(); } }
+PHP;
+file_put_contents($lintTmp . '/app/custom.php', $lintSource);
+$lintCwd = getcwd();
+try {
+    chdir($lintTmp);
+    $lintFp = 'sha256:' . hash('sha256', $lintSource);
+    $lintReq = [
+        'protocol' => PROTOCOL_TOKEN,
+        'protocol_version' => '0.6.4',
+        'operation' => 'lint',
+        'request_id' => 'req-' . str_repeat('e', 64),
+        'project_root' => '.',
+        'target' => 'php-laravel',
+        'lint_request' => [
+            'scope' => ['acme'],
+            'files' => ['app/custom.php'],
+            'pins' => [
+                'capabilities' => ['state' => 'unknown'],
+                'ir' => ['state' => 'known', 'value' => 'sha256:' . str_repeat('1', 64)],
+                'model' => ['state' => 'known', 'value' => 'sha256:' . str_repeat('2', 64)],
+                'observed' => ['state' => 'unknown'],
+                'profile' => ['state' => 'unknown'],
+                'revision' => ['state' => 'known', 'value' => str_repeat('a', 40)],
+            ],
+            'bindings' => [
+                ['path' => 'app/custom.php', 'nativeId' => 'app/custom.php#Order', 'symbol' => 'acme.order', 'kind' => 'entity', 'fingerprint' => $lintFp],
+                ['path' => 'app/custom.php', 'nativeId' => 'app/custom.php#Actions.submit', 'symbol' => 'acme.submit_order', 'kind' => 'command', 'fingerprint' => $lintFp],
+            ],
+        ],
+    ];
+    $lintEvidence = lint_collect($lintReq);
+} finally {
+    chdir($lintCwd);
+    @unlink($lintTmp . '/app/custom.php');
+    @rmdir($lintTmp . '/app');
+    @rmdir($lintTmp);
+}
+$observerRecords = array_values(array_filter(
+    $lintEvidence['records'],
+    static fn (array $r): bool => $r['kind'] === 'effect' && $r['mechanism'] === 'observer',
+));
+check(count($observerRecords) === 1 && ($observerRecords[0]['field']['value'] ?? null) === 'status', 'ai-lint uses provider-declared custom observer hook names');
+
+$registryRef = [];
+lekalo_provider_register([
+    'id' => 'synthetic-no-observer',
+    'version' => '0.1.0',
+    'api' => PROVIDER_API_SCHEMA_VERSION,
+    'capabilities' => ['lint.framework-semantics' => 'partial'],
+    'hooks' => [
+        'lint.framework-semantics' => static fn (): array => ['model_base' => 'Acme\\Model', 'observer' => false],
+    ],
+]);
+check(lekalo_provider_lint_observer_semantics() === false, 'provider may explicitly disable observer semantics');
+
+$registryRef = [];
+lekalo_provider_register([
+    'id' => 'synthetic-bad-observer',
+    'version' => '0.1.0',
+    'api' => PROVIDER_API_SCHEMA_VERSION,
+    'capabilities' => ['lint.framework-semantics' => 'partial'],
+    'hooks' => [
+        'lint.framework-semantics' => static fn (): array => ['model_base' => 'Acme\\Model', 'observer' => ['register' => 'observe']],
+    ],
+]);
+try {
+    lekalo_provider_lint_observer_semantics();
+    check(false, 'malformed observer semantics refused');
+} catch (RequestRefusal $r) {
+    check($r->getMessage() === 'provider-descriptor', 'malformed observer semantics refused');
+}
+$registryRef = $savedRegistry;
 
 // Descriptor refusals are stable codes, never silent downgrades.
 try {
@@ -475,6 +582,7 @@ echo json_encode([
     'missed' => $missed,
     'runners' => lekalo_provider_scenario_runners() === null,
     'model' => lekalo_provider_lint_classifies_model('Illuminate\\Database\\Eloquent\\Model') === false,
+    'observer' => lekalo_provider_lint_observer_semantics() === false,
 ]) . "\n";
 CHILD;
 $childPath = tempnam(sys_get_temp_dir(), 'lekalo-provider-');
@@ -504,6 +612,7 @@ check($degraded['probe'] ?? false, 'with no provider the family probe is null');
 check($degraded['missed'] ?? false, 'with no provider the negotiation refuses provider-missing');
 check($degraded['runners'] ?? false, 'with no provider the runner table is null');
 check($degraded['model'] ?? false, 'with no provider no base class classifies as a model');
+check($degraded['observer'] ?? false, 'with no provider observer semantics are false');
 
 // --- summary ----------------------------------------------------------------
 
