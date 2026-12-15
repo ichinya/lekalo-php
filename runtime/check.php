@@ -1077,6 +1077,7 @@ if (PHP_SAPI === 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
                 'capabilities' => ['http.routes/v1', 'source.declarations/v1'],
                 'operations' => ['check', 'target.version'],
                 'rules_api' => ['lekalo/contract-rules/v1'],
+                'binding_apis' => ['php.static-router/v1', 'php.attribute-router/v1'],
             ];
         } elseif ($q->operation === 'target.version') {
             $version = $q->input->version ?? null;

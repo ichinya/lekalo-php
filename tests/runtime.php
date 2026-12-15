@@ -121,11 +121,12 @@ check($desc['code'] === 0 && $desc['stderr'] === '', 'describe exits cleanly');
 $descResult = $desc['body']['result'] ?? [];
 $descKeys = array_keys($descResult);
 sort($descKeys);
-check($descKeys === ['capabilities', 'id', 'operations', 'rules_api', 'version'], 'describe has strict protocol key set');
+check($descKeys === ['binding_apis', 'capabilities', 'id', 'operations', 'rules_api', 'version'], 'describe has strict protocol key set');
 check($descResult['id'] === 'lekalo-php' && $descResult['version'] === '0.3.0', 'describe identity matches manifest');
 check(in_array('http.routes/v1', $descResult['capabilities'], true), 'describe advertises http.routes/v1');
 check(in_array('source.declarations/v1', $descResult['capabilities'], true), 'describe advertises source.declarations/v1');
 check($descResult['operations'] === ['check', 'target.version'], 'describe advertises check and target.version');
+check($descResult['binding_apis'] === ['php.static-router/v1', 'php.attribute-router/v1'], 'describe advertises PHP binding APIs');
 
 // --- 2. target.version semantics ---------------------------------------------
 
