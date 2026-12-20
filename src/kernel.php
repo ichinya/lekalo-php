@@ -66,8 +66,10 @@ if (!defined('TARGET_TOKEN')) { define('TARGET_TOKEN', 'php'); }
 /** The default profile token; the strict profile rides the analysis seam. */
 const PROFILE_TOKEN = 'default';
 const STRICT_PROFILE_TOKEN = 'strict';
-/** The accepted core IR contract version. */
+/** The baseline core IR contract version. */
 const IR_VERSION = '0.2.16';
+/** All accepted core IR contract versions. */
+const IR_VERSIONS = ['0.2.16', '0.8.0', '1.3.6'];
 
 /** The maximum request size this kernel reads (mirrors the core bound). */
 const MAX_REQUEST_BYTES = 1024 * 1024;
@@ -1653,7 +1655,7 @@ function operations_generation(array $request): array
     } catch (JsonException) {
         return ['refusal' => 'operations-ir-shape'];
     }
-    if (!is_array($irEvidence) || ($irEvidence['contract'] ?? null) !== PHP_TYPES_IR_IDENTITY) {
+    if (!is_array($irEvidence) || !in_array($irEvidence['contract'] ?? null, PHP_TYPES_IR_IDENTITIES, true)) {
         return ['refusal' => 'operations-ir-identity'];
     }
     if (sha256_digest($irEvidenceText) !== $input['irDigest']) {
@@ -1980,7 +1982,7 @@ function routes_generation(array $request): array
     } catch (JsonException) {
         return ['refusal' => 'routes-ir-shape'];
     }
-    if (!is_array($irEvidence) || ($irEvidence['contract'] ?? null) !== PHP_TYPES_IR_IDENTITY) {
+    if (!is_array($irEvidence) || !in_array($irEvidence['contract'] ?? null, PHP_TYPES_IR_IDENTITIES, true)) {
         return ['refusal' => 'routes-ir-identity'];
     }
     if (sha256_digest($irEvidenceText) !== $input['irDigest']) {
@@ -2462,7 +2464,7 @@ function type_generation(array $request): array
     } catch (JsonException) {
         return ['refusal' => 'types-ir-shape', 'files' => [], 'findings' => []];
     }
-    if (!is_array($irEvidence) || ($irEvidence['contract'] ?? null) !== PHP_TYPES_IR_IDENTITY) {
+    if (!is_array($irEvidence) || !in_array($irEvidence['contract'] ?? null, PHP_TYPES_IR_IDENTITIES, true)) {
         return ['refusal' => 'types-ir-identity', 'files' => [], 'findings' => []];
     }
     if (!is_sha256_digest($input['irDigest']) || sha256_digest($irEvidenceText) !== $input['irDigest']) {
@@ -2828,7 +2830,7 @@ function describe_capabilities(?Analyzer $analyzer = null): array
             [PHP_OPERATIONS_SCAFFOLD_ROOT . '/**'],
         ),
         'progress' => false,
-        'ir_versions' => [IR_VERSION],
+        'ir_versions' => IR_VERSIONS,
         'capabilities' => array_merge(DECLARED_CAPABILITIES, [
             'generate.operations' => 'partial',
             'verify.operations' => 'partial',

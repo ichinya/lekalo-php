@@ -257,6 +257,8 @@ function php_types_scalar_validation(string $base): string
                 '        return is_float($raw) && is_finite($raw)',
                 '            && !($raw === floor($raw) && abs($raw) >= 9007199254740992);',
             ]);
+        case 'integer':
+            return '        return is_int($raw);';
         case 'uuid':
             return implode("\n", [
                 "        return is_string(\$raw)",
@@ -294,9 +296,14 @@ function php_types_scalar_text(array $entry, array $context, string $namespace, 
 {
     $base = $entry['base'];
     $class = php_types_entry_class($entry);
-    $stringBacked = !in_array($base, ['number', 'boolean'], true);
-    $propertyType = $stringBacked ? 'string' : ($base === 'number' ? 'int|float' : 'bool');
-    $fromParameter = $stringBacked ? 'string $value' : ($base === 'number' ? 'int|float $value' : 'bool $value');
+    $stringBacked = !in_array($base, ['number', 'integer', 'boolean'], true);
+    $propertyType = match ($base) {
+        'number' => 'int|float',
+        'integer' => 'int',
+        'boolean' => 'bool',
+        default => 'string',
+    };
+    $fromParameter = $propertyType . ' $value';
     $owner = php_types_string_literal($entry['semanticId']);
     $accessor = $stringBacked
         ? implode("\n", [
@@ -797,6 +804,7 @@ function php_types_query_codec_text(
     } elseif ($definition['kind'] === 'scalar') {
         $encodeType = match ($definition['base']) {
             'number' => 'int|float',
+            'integer' => 'int',
             'boolean' => 'bool',
             default => 'string',
         };
