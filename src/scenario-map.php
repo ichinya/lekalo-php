@@ -228,7 +228,7 @@ function php_map_scenario(array $input): array
     $ir = $input['ir'] ?? null;
     $irDigest = $input['irDigest'] ?? null;
     $irRefOk = is_array($ir)
-        && ($ir['contract'] ?? null) === PHP_IR_IDENTITY
+        && in_array($ir['contract'] ?? null, PHP_TYPES_IR_IDENTITIES, true)
         && isset($scenario['irRef']['digest'])
         && $irDigest !== null
         && $scenario['irRef']['digest'] === $irDigest;

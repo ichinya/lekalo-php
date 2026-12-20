@@ -25,6 +25,11 @@ const PHP_TYPES_MAP_IDENTITY = 'dev.lekalo.php-types-map@0.4.0';
 const PHP_TYPES_EVIDENCE_SCHEMA_VERSION = 'lekalo/php-types-evidence/v0.4.0';
 const PHP_TYPES_EVIDENCE_IDENTITY = 'dev.lekalo.php-types-evidence@0.4.0';
 const PHP_TYPES_IR_IDENTITY = 'dev.lekalo.ir@0.2.16';
+const PHP_TYPES_IR_IDENTITIES = [
+    'dev.lekalo.ir@0.2.16',
+    'dev.lekalo.ir@0.8.0',
+    'dev.lekalo.ir@1.3.6',
+];
 
 /** The generated types root (managed custody) and its read/doc input home. */
 const PHP_TYPES_GENERATED_ROOT = '.lekalo/generated/' . TARGET_TOKEN . '/types';
@@ -44,8 +49,8 @@ const PHP_TYPES_EVIDENCE_PATH = '.lekalo/import/observed/types-evidence.json';
 const PHP_TYPES_CUSTODY_MODES = ['managed', 'scaffold-once', 'checked'];
 const PHP_TYPES_DEFAULT_NAMESPACE_PREFIX = 'Lekalo\\Generated\\Types';
 
-/** The closed scalar base vocabulary (Model `$defs.scalarDefinition`). */
-const PHP_TYPES_SCALAR_BASES = ['string', 'number', 'boolean', 'date', 'datetime', 'uuid', 'uri'];
+/** The closed scalar base vocabulary (Model `$defs.scalarDefinition`; `integer` added in Model 1.3.6). */
+const PHP_TYPES_SCALAR_BASES = ['string', 'number', 'integer', 'boolean', 'date', 'datetime', 'uuid', 'uri'];
 
 /** The closed IR definition kinds and which of them map to a type. */
 const PHP_TYPES_IR_KINDS = [
@@ -172,7 +177,7 @@ function php_validate_type_policy(mixed $policy): ?array
  */
 function php_check_ir_document(mixed $ir): ?array
 {
-    if (!is_array($ir) || ($ir['contract'] ?? null) !== PHP_TYPES_IR_IDENTITY) {
+    if (!is_array($ir) || !in_array($ir['contract'] ?? null, PHP_TYPES_IR_IDENTITIES, true)) {
         return null;
     }
     if (!is_array($ir['definitions'] ?? null)) {

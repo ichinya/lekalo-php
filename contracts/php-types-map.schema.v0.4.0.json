@@ -115,7 +115,7 @@
       "enum": ["scalar", "enum", "value-object", "entity", "command", "query", "event"]
     },
     "scalarBase": {
-      "enum": ["string", "number", "boolean", "date", "datetime", "uuid", "uri"]
+      "enum": ["string", "number", "integer", "boolean", "date", "datetime", "uuid", "uri"]
     },
     "presence": {
       "description": "The four closed presence cases (issue #58): required-nonnull, required-nullable, optional-nonnull, optional-nullable.",

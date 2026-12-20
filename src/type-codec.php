@@ -54,7 +54,7 @@ function php_types_leaf_encode(array $definitions, string $prefix, string $leaf,
         return $target . '->toWire()';
     }
     if ($definition['kind'] === 'scalar') {
-        return $target . (($definition['base'] === 'number' || $definition['base'] === 'boolean') ? '->value()' : '->toString()');
+        return $target . (in_array($definition['base'], ['number', 'integer', 'boolean'], true) ? '->value()' : '->toString()');
     }
     return '\\' . php_types_leaf_fqn($definitions, $prefix, $leaf) . 'Codec::encode(' . $target . ')';
 }

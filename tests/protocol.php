@@ -276,7 +276,7 @@ check($genAgain['bytes'] === $gen['bytes'] && $genAgain['digest'] === $gen['dige
 $caps = describe_capabilities();
 check($caps['adapter']['id'] === ADAPTER_ID, 'identity id');
 check($caps['protocol_versions'] === ['0.3.2', '0.6.4'], 'declared protocol versions');
-check($caps['ir_versions'] === [IR_VERSION], 'declared IR versions');
+check($caps['ir_versions'] === IR_VERSIONS, 'declared IR versions');
 check(count($caps['operations']) === 10, 'complete v1 operation surface');
 foreach ($caps['operations'] as $operation) {
     check(in_array($operation, OPERATIONS, true), "operation {$operation} in the closed set");
@@ -613,6 +613,44 @@ check($degraded['missed'] ?? false, 'with no provider the negotiation refuses pr
 check($degraded['runners'] ?? false, 'with no provider the runner table is null');
 check($degraded['model'] ?? false, 'with no provider no base class classifies as a model');
 check($degraded['observer'] ?? false, 'with no provider observer semantics are false');
+
+// Model/IR 1.3.6 integer scalar base maps to strict PHP int wrapper with is_int validation.
+$intIr = [
+    'contract' => 'dev.lekalo.ir@1.3.6',
+    'modelVersion' => '1.3.6',
+    'modules' => [['id' => 'game', 'kind' => 'module', 'version' => 1]],
+    'definitions' => [
+        ['id' => 'game.rubles', 'kind' => 'scalar', 'base' => 'integer', 'version' => 1],
+    ],
+];
+$intPolicy = [
+    'custody' => 'managed',
+    'namespacePrefix' => PHP_TYPES_DEFAULT_NAMESPACE_PREFIX,
+    'scaffoldRoot' => PHP_TYPES_SCAFFOLD_ROOT,
+    'classMap' => false,
+];
+$intMapped = php_map_types([
+    'ir' => $intIr,
+    'policy' => $intPolicy,
+    'irDigest' => 'sha256:' . str_repeat('a', 64),
+    'inputDigest' => 'sha256:' . str_repeat('b', 64),
+]);
+check(($intMapped['state'] ?? null) === 'mapped' && ($intMapped['findings'] ?? null) === [], 'integer scalar maps with zero findings');
+$intEmitted = php_emit_types([
+    'projectId' => 'game_app',
+    'mapped' => $intMapped,
+    'adapterVersion' => ADAPTER_VERSION,
+    'root' => PHP_TYPES_GENERATED_ROOT,
+]);
+$rublesFile = null;
+foreach ($intEmitted['files'] ?? [] as $file) {
+    if (str_ends_with($file['path'], '/rubles.php')) {
+        $rublesFile = $file['text'];
+    }
+}
+check(is_string($rublesFile), 'Rubles.php emitted for integer scalar');
+check(is_string($rublesFile) && str_contains($rublesFile, 'public readonly int $value'), 'integer scalar emits strict int property');
+check(is_string($rublesFile) && str_contains($rublesFile, 'return is_int($raw);'), 'integer scalar validates with is_int');
 
 // --- summary ----------------------------------------------------------------
 
