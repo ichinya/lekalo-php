@@ -17,8 +17,14 @@ function ensure(bool $condition, string $reason, string $detail = ''): void
 }
 
 /** File-backed descriptors avoid pipe deadlocks, including on Windows. */
-function run(array $argv, string $cwd, string $input = '', int $seconds = 120, ?array $env = null): array
-{
+function run(
+    array $argv,
+    string $cwd,
+    string $input = '',
+    int $seconds = 120,
+    ?array $env = null,
+    int $maxOutputBytes = 1024 * 1024,
+): array {
     $files = [tmpfile(), tmpfile(), tmpfile()];
     ensure(fwrite($files[0], $input) === strlen($input), 'write-stdin');
     rewind($files[0]);
@@ -35,7 +41,7 @@ function run(array $argv, string $cwd, string $input = '', int $seconds = 120, ?
         }
         foreach ([1, 2] as $i) {
             rewind($files[$i]);
-            ensure(fstat($files[$i])['size'] <= 1024 * 1024, 'output-limit', $argv[0]);
+            ensure(fstat($files[$i])['size'] <= $maxOutputBytes, 'output-limit', $argv[0]);
         }
         return [$status['exitcode'], stream_get_contents($files[1]), stream_get_contents($files[2])];
     } finally {
