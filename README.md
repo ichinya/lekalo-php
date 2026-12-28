@@ -112,3 +112,23 @@ The versioned JSON Schemas in [`contracts/`](contracts/) define the PHP types,
 operations, and routes families. Each family publishes its authored input,
 derived map, and observed evidence. Applications can pin these schemas from
 this repository independently of the Laravel compatibility adapter.
+
+Run the schema checks with PHP 8.3+ and Composer 2. The locked packages
+under tests/contracts are used only for testing. The checker compiles
+all nine schemas and checks the strict keyword and local reference rules
+used by these contracts.
+
+~~~bash
+composer install --working-dir=tests/contracts --no-plugins --no-scripts
+php tests/contracts/check.php
+~~~
+
+Run the Mago integration tests from the staged host checkout prepared by
+[Host integration](.github/workflows/host.yml). The recorded suite uses
+PHP alone. The real suite requires the Mago version in
+[mago-toolchain.lock.json](mago-toolchain.lock.json).
+
+~~~bash
+php -n scripts/test-mago-integration.php --fake
+php -n scripts/test-mago-integration.php --real --require-available
+~~~

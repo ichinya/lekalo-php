@@ -1,0 +1,13 @@
+{
+    "name": "lekalo/php-schema-tests",
+    "description": "Test-only validation of published PHP schema contracts",
+    "require": {
+        "php": "^8.3",
+        "opis/json-schema": "^2.6"
+    },
+    "config": {
+        "platform": { "php": "8.3.0" },
+        "allow-plugins": false,
+        "sort-packages": true
+    }
+}

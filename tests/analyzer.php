@@ -9,7 +9,7 @@
  * Fixture correspondence (tests/fixtures/mago/toolchain): the canned
  * receipts mirror the recorded Mago findings (strict-types at offset 0,
  * no-variable-variable at the recorded offsets); the SARIF/JSON parity
- * contract is exercised in scripts/test-mago-integration.mjs.
+ * contract is exercised in scripts/test-mago-integration.php.
  */
 
 declare(strict_types=1);

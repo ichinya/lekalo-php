@@ -59,17 +59,17 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.3'
-          extensions: tokenizer
-          tools: none
+          extensions: tokenizer, iconv
+          tools: composer:v2
       - uses: ichinya/lekalo-adapter-sdk/.github/actions/package-contract@7763f4e57da0ecb553bc9226d34394155cfff5bb
         with:
           host: ${{ matrix.host }}
-          node: 'true'
-
       - name: Verify the published PHP schemas
+        env:
+          COMPOSER_VENDOR_DIR: ${{ runner.temp }}/lekalo-php-schemas
         run: |
-          npm install --prefix "$RUNNER_TEMP/lekalo-php-schemas" --ignore-scripts --no-audit --no-fund --no-save ajv@8.20.0
-          NODE_PATH="$RUNNER_TEMP/lekalo-php-schemas/node_modules" node tests/contract-schemas.mjs
+          composer install --working-dir=tests/contracts --no-plugins --no-scripts --no-interaction --no-progress
+          php tests/contracts/check.php
 
   expression-parity:
     runs-on: ubuntu-latest
