@@ -38,7 +38,7 @@ lekalo validate --strict
 | `src/provider.php` | Контракт провайдеров `dev.lekalo.provider@0.1.0` (`lekalo/provider/v0.1.0`): закрытый реестр, детерминированные переговоры версий, стабильные коды отказов `provider-missing` / `provider-duplicate` / `provider-version-conflict`. |
 | `src/kernel.php`, `src/{ai-lint,analyzer,strict-profile,scenario-map,type-*,operation-*,route-policy,route-map}.php` | Языковое ядро: протокол, декодер, канонический вывод, типы, операции, generic-HTTP route map, статический lint. Ядро не называет ни один фреймворк. |
 | `mago-toolchain.lock.json` | Пин тулчейна Mago (языковая custody). |
-| `tests/protocol.php` | Сюита протокола: 143 проверки, включая переговоры провайдеров с синтетическим фикстурным провайдером (критерий приёмки lekalo-php#1) и child-лег пустого реестра. |
+| `tests/protocol.php` | Сюита протокола: 152 проверки, включая переговоры провайдеров с синтетическим фикстурным провайдером (критерий приёмки lekalo-php#1) и child-лег пустого реестра. |
 | `tests/analyzer.php` | Сюита analyzer-шва: 61 проверка. |
 | `main.php` | Source-режим без провайдера: `describe`/`scan`/типы/операции работают; framework-семейства отказывают типизированно (`provider-missing`). |
 | `lekalo.php-build.json` | Манифест сборки runtime: порядок PHP-модулей, ресурсы и версия provider API. |
@@ -87,7 +87,7 @@ php -n tests/composition.php
 официальные docker-образы.
 
 ```sh
-php -n tests/protocol.php   # 143 проверки протокола и провайдерного шва
+php -n tests/protocol.php   # 152 проверки протокола и провайдерного шва
 php -n tests/analyzer.php   # 61 проверка analyzer/strict-profile
 scripts/version-matrix.sh   # обе сюиты на php 8.0…8.6 через docker
 ```

@@ -10,6 +10,24 @@
 
 declare(strict_types=1);
 
+use function Lekalo\Tests\Host\{ensure, sandbox};
+
+require_once __DIR__ . '/host-process.php';
+
+/** Give relative-path operations their own staged tree, including on read-only checkouts. */
+function inFixture(array $files, callable $work): mixed
+{
+    return sandbox($files, static function (string $root) use ($work) {
+        $cwd = getcwd();
+        ensure($cwd !== false && chdir($root), 'fixture-cwd', $root);
+        try {
+            return $work();
+        } finally {
+            ensure(chdir($cwd), 'restore-cwd', $cwd);
+        }
+    });
+}
+
 // These fixtures qualify the published Laravel composition.
 define('ADAPTER_ID', 'lekalo-target-php-laravel');
 define('TARGET_TOKEN', 'php-laravel');
@@ -288,21 +306,18 @@ foreach ($caps['capabilities'] as $id => $state) {
 
 $response = dispatch(describe_request());
 check($response['status'] === 'ok' && isset($response['capabilities']), 'describe dispatch');
-$scanRequest = describe_request(['operation' => 'scan']);
-$scanResponse = dispatch($scanRequest);
-check(($scanResponse['result']['truncated'] ?? null) === false, 'scan dispatch');
-check($scanResponse['result']['entries'] === [], 'scan of an empty staged view observes nothing');
-// A real file inside a declared read root is enumerated, not fabricated.
-$scanRoot = '.lekalo/ir';
-if (!is_dir($scanRoot)) {
-    mkdir($scanRoot, 0777, true);
-}
-file_put_contents($scanRoot . '/protocol-test.json', 'x');
-$scanned = dispatch($scanRequest)['result']['entries'];
-$observedPaths = array_column($scanned, 'path');
-check(in_array('.lekalo/ir/protocol-test.json', $observedPaths, true), 'scan enumerates a real staged file');
-check(!in_array('.lekalo/ir/minimal.json', $observedPaths, true), 'scan never fabricates an unobserved entry');
-unlink($scanRoot . '/protocol-test.json');
+inFixture([], static function (): void {
+    $scanRequest = describe_request(['operation' => 'scan']);
+    $scanResponse = dispatch($scanRequest);
+    check(($scanResponse['result']['truncated'] ?? null) === false, 'scan dispatch');
+    check($scanResponse['result']['entries'] === [], 'scan of an empty staged view observes nothing');
+
+    ensure(mkdir('.lekalo/ir', 0700, true), 'mkdir');
+    ensure(file_put_contents('.lekalo/ir/protocol-test.json', 'x') === 1, 'write');
+    $observedPaths = array_column(dispatch($scanRequest)['result']['entries'], 'path');
+    check(in_array('.lekalo/ir/protocol-test.json', $observedPaths, true), 'scan enumerates a real staged file');
+    check(!in_array('.lekalo/ir/minimal.json', $observedPaths, true), 'scan never fabricates an unobserved entry');
+});
 $unsupported = dispatch(describe_request(['operation' => 'plan-native', 'protocol_version' => VERSION, 'native_request' => $nativeBase]));
 check($unsupported['status'] === 'error' && $unsupported['error']['class'] === 'unsupported', 'plan-native honest unsupported');
 
@@ -435,10 +450,6 @@ check(
 );
 
 require_once __DIR__ . '/../src/ai-lint.php';
-$lintTmp = sys_get_temp_dir() . '/lekalo-custom-lint-' . getmypid();
-if (!is_dir($lintTmp . '/app')) {
-    mkdir($lintTmp . '/app', 0777, true);
-}
 $lintSource = <<<'PHP'
 <?php
 use Acme\Orm\Record;
@@ -447,10 +458,7 @@ class OrderListener { public function persisted(Order $o) { $o->status = 'done';
 Order::listen(OrderListener::class);
 class Actions { public function submit(Order $o) { $o->persist(); } }
 PHP;
-file_put_contents($lintTmp . '/app/custom.php', $lintSource);
-$lintCwd = getcwd();
-try {
-    chdir($lintTmp);
+$lintEvidence = inFixture(['app/custom.php' => $lintSource], static function () use ($lintSource) {
     $lintFp = 'sha256:' . hash('sha256', $lintSource);
     $lintReq = [
         'protocol' => PROTOCOL_TOKEN,
@@ -476,13 +484,8 @@ try {
             ],
         ],
     ];
-    $lintEvidence = lint_collect($lintReq);
-} finally {
-    chdir($lintCwd);
-    @unlink($lintTmp . '/app/custom.php');
-    @rmdir($lintTmp . '/app');
-    @rmdir($lintTmp);
-}
+    return lint_collect($lintReq);
+});
 $observerRecords = array_values(array_filter(
     $lintEvidence['records'],
     static fn (array $r): bool => $r['kind'] === 'effect' && $r['mechanism'] === 'observer',
