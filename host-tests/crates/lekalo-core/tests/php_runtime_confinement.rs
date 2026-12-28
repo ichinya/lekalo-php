@@ -10,7 +10,7 @@ fn unix_confined_php_runtime_qualification() {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/external/lekalo-php/src/ai-lint.php"),
     )
-    .expect("install the pinned PHP package with scripts/external-tool.mjs --provision-php");
+    .expect("install the pinned PHP package with lekalo-external-tool --provision-php");
     let script = root.path().join("php-runtime.php");
     std::fs::write(
         &script,

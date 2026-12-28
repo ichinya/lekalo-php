@@ -1,5 +1,5 @@
 {
-  "rules": "gh/ichinya/lekalo-php-laravel#fbe7e8113344e22461bdb668d83c9828642a3c2d",
+  "rules": "gh/ichinya/lekalo-php-laravel#8de5b238f94232c47b8ec20a4d9acbfc46fb4453",
   "path": "routes/web.php",
   "valid": "<?php use Illuminate\\Support\\Facades\\Route as R; R::get('/health', function () {});",
   "invalid": "<?php // no routes"
