@@ -3,10 +3,9 @@
  * The protocol unit suite of the `lekalo-php` language kernel (issue
  * #54): the strict request decoder, the closed validation rules,
  * canonical output, and the deterministic generation seam.
- * Dependency-free; run with `php tests/protocol.php` or through the
- * monorepo's `scripts/test-php-laravel-adapter.mjs` (the vendored
- * copy). The Laravel framework behavior is proven by the
- * `lekalo-php-laravel` suite, not here.
+ * Run directly with `php tests/protocol.php` or through the Laravel
+ * package's `scripts/test-php-laravel-adapter.php` in a staged host.
+ * Framework behavior is covered in `lekalo-php-laravel`.
  */
 
 declare(strict_types=1);
