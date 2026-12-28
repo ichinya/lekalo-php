@@ -1073,7 +1073,7 @@ if (PHP_SAPI === 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
         if ($q->operation === 'describe') {
             $result = [
                 'id' => 'lekalo-php',
-                'version' => '0.3.0',
+                'version' => '0.3.1',
                 'capabilities' => ['http.routes/v1', 'source.declarations/v1'],
                 'operations' => ['check', 'target.version'],
                 'rules_api' => ['lekalo/contract-rules/v1'],

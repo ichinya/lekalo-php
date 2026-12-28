@@ -122,7 +122,7 @@ $descResult = $desc['body']['result'] ?? [];
 $descKeys = array_keys($descResult);
 sort($descKeys);
 check($descKeys === ['binding_apis', 'capabilities', 'id', 'operations', 'rules_api', 'version'], 'describe has strict protocol key set');
-check($descResult['id'] === 'lekalo-php' && $descResult['version'] === '0.3.0', 'describe identity matches manifest');
+check($descResult['id'] === 'lekalo-php' && $descResult['version'] === '0.3.1', 'describe identity matches manifest');
 check(in_array('http.routes/v1', $descResult['capabilities'], true), 'describe advertises http.routes/v1');
 check(in_array('source.declarations/v1', $descResult['capabilities'], true), 'describe advertises source.declarations/v1');
 check($descResult['operations'] === ['check', 'target.version'], 'describe advertises check and target.version');
@@ -351,6 +351,42 @@ $expectedSymfony = [
     ['method' => 'GET', 'path' => '/health'],
 ];
 check($extractedSymfony === $expectedSymfony, 'Symfony class prefix, constructors, helper methods, non-route attrs, and invokable controller work');
+
+// Attribute paths keep the literal separator at the class/method boundary.
+// A slash at the end of a route must survive both forms of registration.
+$slashController = <<<'PHP'
+<?php
+use Symfony\Component\Routing\Attribute\Route;
+#[Route('/api')]
+final class ApiController
+{
+    #[Route('/health/')]
+    public function health(): void {}
+    #[Route('/')]
+    public function index(): void {}
+    #[Route('/reports//summary')]
+    public function reports(): void {}
+}
+#[Route('/health/', methods: ['GET'])]
+final class InvokableController
+{
+    public function __invoke(): void {}
+}
+PHP;
+$slashReply = invoke_runtime('check', [
+    'component' => 'app',
+    'files' => [['path' => 'src/Controller/ApiController.php', 'digest' => 'sha256:0', 'content' => $slashController]],
+    'rules' => [symfony_pack()],
+]);
+check(
+    ($slashReply['body']['result']['facts']['lekalo-php-symfony']['attr-routes']['routes'] ?? []) === [
+        ['method' => 'GET', 'path' => '/api/'],
+        ['method' => 'GET', 'path' => '/api/health/'],
+        ['method' => 'GET', 'path' => '/api/reports//summary'],
+        ['method' => 'GET', 'path' => '/health/'],
+    ],
+    'attribute paths preserve trailing and interior slashes'
+);
 
 // Custom attribute binding keys (`path_arg`, `methods_arg`, `default_methods`).
 $customAttrSource = <<<'PHP'

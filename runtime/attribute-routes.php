@@ -37,6 +37,13 @@ function attr_parse_path(array $valTokens): string
     return $path;
 }
 
+// Attribute loaders concatenate the class prefix and method path literally.
+// Only leading slashes are canonicalized by the routing component.
+function attr_route_path(string $prefix, string $path): string
+{
+    return '/' . ltrim($prefix . $path, '/');
+}
+
 /** @return list<string> */
 function attr_parse_methods(array $valTokens): array
 {
@@ -335,12 +342,12 @@ function attr_read_class_body(
                             if ($classPath === '') {
                                 throw new UnexpectedValueException('missing-route-path');
                             }
-                            $combined = join_route_path($classPath, '');
+                            $combined = attr_route_path($classPath, '');
                         } else {
                             if ($classPath === '' && !str_starts_with($methodPath, '/')) {
                                 throw new UnexpectedValueException('relative-route');
                             }
-                            $combined = join_route_path($classPath, $methodPath);
+                            $combined = attr_route_path($classPath, $methodPath);
                         }
                         $methods = $methodDesc['methods'] ?? $classDesc['methods'] ?? $defaultMethods;
                         foreach ($methods as $method) {
@@ -355,7 +362,7 @@ function attr_read_class_body(
                         throw new UnexpectedValueException('missing-route-path');
                     }
                     $methods = $classDesc['methods'] ?? $defaultMethods;
-                    $combined = join_route_path($classDesc['path'], '');
+                    $combined = attr_route_path($classDesc['path'], '');
                     foreach ($methods as $method) {
                         $routes[] = ['method' => $method, 'path' => $combined];
                     }
