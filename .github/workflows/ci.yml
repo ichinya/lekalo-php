@@ -24,6 +24,7 @@ jobs:
           php-version: ${{ matrix.php }}
           extensions: tokenizer
           tools: none
+      - run: php -n tests/runtime.php
       - run: php -n tests/protocol.php
       - run: php -n tests/analyzer.php
       - run: php -n tests/composition.php

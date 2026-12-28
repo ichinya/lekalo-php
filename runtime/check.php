@@ -932,8 +932,15 @@ function extract_declarations(string $path, array $tokens): array
     return $declarations;
 }
 
-function evaluate_routes_for_bindings(array $files, ?object $staticBinding, ?object $attributeBinding, array &$tokenCache, ?string $targetVersion): array
-{
+function evaluate_routes_for_bindings(
+    array $files,
+    object $bindings,
+    array &$tokenCache,
+    ?string $targetVersion
+): array {
+    $staticBinding = $bindings->{'php.static-router/v1'} ?? null;
+    $attributeBinding = $bindings->{'php.attribute-router/v1'} ?? null;
+    $instanceBinding = $bindings->{'php.instance-router/v1'} ?? null;
     $routes = [];
     if ($staticBinding !== null) {
         $methodsMap = validate_static_binding($staticBinding);
@@ -956,6 +963,17 @@ function evaluate_routes_for_bindings(array $files, ?object $staticBinding, ?obj
             }
             $tokens = $tokenCache[$file->path] ??= php_lex($file->content, $targetVersion);
             array_push($routes, ...attribute_routes($tokens, $attributeBinding));
+        }
+    }
+    if ($instanceBinding !== null) {
+        require_once __DIR__ . '/instance-routes.php';
+        [$profiles, $chain] = instance_profiles($instanceBinding);
+        foreach ($files as $file) {
+            if (!matches_binding_files($file->path, $instanceBinding->files)) {
+                continue;
+            }
+            $tokens = $tokenCache[$file->path] ??= php_lex($file->content, $targetVersion);
+            array_push($routes, ...instance_routes($tokens, $profiles, $chain));
         }
     }
     usort($routes, static fn(array $a, array $b): int =>
@@ -1021,11 +1039,10 @@ function contract_facts(object $input): object
 
     foreach ($input->rules as $index => $pack) {
         $bindings = $pack->rules->bindings ?? null;
-        $staticBinding = is_object($bindings) ? ($bindings->{'php.static-router/v1'} ?? null) : null;
-        $attributeBinding = is_object($bindings) ? ($bindings->{'php.attribute-router/v1'} ?? null) : null;
-        if ($staticBinding !== null || $attributeBinding !== null) {
+        if (isset($bindings->{'php.static-router/v1'}) || isset($bindings->{'php.attribute-router/v1'})
+            || isset($bindings->{'php.instance-router/v1'})) {
             $hasAnyRouteBinding = true;
-            $extracted = evaluate_routes_for_bindings($files, $staticBinding, $attributeBinding, $tokenCache, $targetVersion);
+            $extracted = evaluate_routes_for_bindings($files, $bindings, $tokenCache, $targetVersion);
             $packRoutes[$index] = $extracted;
             array_push($sharedRoutes, ...$extracted);
         }
@@ -1073,11 +1090,11 @@ if (PHP_SAPI === 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
         if ($q->operation === 'describe') {
             $result = [
                 'id' => 'lekalo-php',
-                'version' => '0.3.1',
+                'version' => '0.4.0',
                 'capabilities' => ['http.routes/v1', 'source.declarations/v1'],
                 'operations' => ['check', 'target.version'],
                 'rules_api' => ['lekalo/contract-rules/v1'],
-                'binding_apis' => ['php.static-router/v1', 'php.attribute-router/v1'],
+                'binding_apis' => ['php.static-router/v1', 'php.attribute-router/v1', 'php.instance-router/v1'],
             ];
         } elseif ($q->operation === 'target.version') {
             $version = $q->input->version ?? null;

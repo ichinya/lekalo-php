@@ -1,9 +1,7 @@
 <?php
 /**
- * Unit and process-level tests for `runtime/check.php` and
- * `runtime/attribute-routes.php` (target.version, Laravel static routes,
- * Symfony attribute controllers, multi-reader packs, directory prefix matching,
- * and source.declarations/v1).
+ * Process-level checks for target versions, declarations, static, attribute
+ * and instance routes, multi-reader packs and directory prefix matching.
  */
 declare(strict_types=1);
 
@@ -122,11 +120,11 @@ $descResult = $desc['body']['result'] ?? [];
 $descKeys = array_keys($descResult);
 sort($descKeys);
 check($descKeys === ['binding_apis', 'capabilities', 'id', 'operations', 'rules_api', 'version'], 'describe has strict protocol key set');
-check($descResult['id'] === 'lekalo-php' && $descResult['version'] === '0.3.1', 'describe identity matches manifest');
+check($descResult['id'] === 'lekalo-php' && $descResult['version'] === '0.4.0', 'describe identity matches manifest');
 check(in_array('http.routes/v1', $descResult['capabilities'], true), 'describe advertises http.routes/v1');
 check(in_array('source.declarations/v1', $descResult['capabilities'], true), 'describe advertises source.declarations/v1');
 check($descResult['operations'] === ['check', 'target.version'], 'describe advertises check and target.version');
-check($descResult['binding_apis'] === ['php.static-router/v1', 'php.attribute-router/v1'], 'describe advertises PHP binding APIs');
+check($descResult['binding_apis'] === ['php.static-router/v1', 'php.attribute-router/v1', 'php.instance-router/v1'], 'describe advertises PHP binding APIs');
 
 // --- 2. target.version semantics ---------------------------------------------
 
@@ -511,6 +509,92 @@ check(
     ],
     'source.declarations/v1 extracts interface, trait, function, class, and method while skipping closures and anonymous classes'
 );
+
+// Instance routes use package-selected APIs. No names are inferred from the variable.
+$instance = laravel_pack('instance');
+$instance['rules']['bindings'] = ['php.instance-router/v1' => [
+    'files' => ['config/routes.php', 'routes/'],
+    'classes' => [
+        'Example\\Router' => ['methods' => ['loadGet' => 'GET', 'load' => 2, 'run' => 'ignore']],
+        'Example\\App' => ['min_args' => 2, 'methods' => ['get' => 'GET', 'map' => null]],
+    ],
+    'chain' => ['label' => 'metadata', 'only' => 'methods'],
+]];
+$shared = laravel_pack('shared');
+unset($shared['rules']['bindings']);
+$instanceResult = static function (string $code, array $pack) use ($shared): array {
+    $reply = invoke_runtime('check', [
+        'component' => 'app',
+        'files' => [
+            ['path' => 'config/routes.php', 'content' => '<?php ' . $code],
+            ['path' => 'routes/site.php', 'content' => '<?php $r->loadGet("/unbound");'],
+            ['path' => 'unrelated.php', 'content' => '<?php $r = new \Example\Router; $r->loadGet("/other");'],
+        ],
+        'rules' => [$pack, $shared],
+    ]);
+    return $reply['body']['result'] ?? [];
+};
+$result = $instanceResult(<<<'PHP'
+namespace Site;
+use Example\{Router as R, App};
+$r = new R(false);
+$r->loadGet('/health/')->label('h');
+$r->load('/admin', 'Admin::index', ['PUT', 'POST']);
+$r->load('/any', 'Any::index');
+$r->loadGet('/update')->only('PATCH');
+$a = new App();
+$a->map('/upload', function () { $r->loadGet('/nested'); })->only(['POST']);
+$r->run();
+return $r;
+PHP, $instance);
+$expected = [
+    ['method' => 'POST', 'path' => '/admin'],
+    ['method' => 'PUT', 'path' => '/admin'],
+    ['method' => 'GET', 'path' => '/health/'],
+    ['method' => 'PATCH', 'path' => '/update'],
+    ['method' => 'POST', 'path' => '/upload'],
+];
+foreach (['instance', 'shared'] as $name) {
+    check(($result['facts'][$name]['routes-check']['routes'] ?? null) === $expected, "instance routes for {$name}");
+}
+$init = '$r = new \Example\Router(); ';
+foreach ([
+    'foreign class' => '$r = new Router; $r->loadGet("/health");',
+    'different variable' => $init . '$other->loadGet("/health");',
+    'reassignment' => $init . '$r = new Unrelated; $r->loadGet("/health");',
+    'compound expression' => '$r = new \Example\Router() ?? null; $r->loadGet("/health");',
+    'comment' => $init . '// $r->loadGet("/health");',
+    'exit' => $init . 'exit(1); $r->loadGet("/health");',
+    'return' => $init . 'return $r; $r->loadGet("/health");',
+] as $label => $code) {
+    $result = $instanceResult($code, $instance);
+    check(($result['facts']['instance']['routes-check']['routes'] ?? null) === [], "no instance facts from {$label}");
+}
+foreach ([
+    'dynamic path' => '$r->loadGet($path);',
+    'named path' => '$r->loadGet(path: "/health");',
+    'dynamic verb' => '$r->load("/health", null, [$method]);',
+    'empty verbs' => '$r->load("/health", null, []);',
+    'unmodelled mutation' => '$r->loadGet("/health"); $r->clear();',
+    'unknown chain' => '$r->loadGet("/health")->rewrite();',
+    'conditional' => 'if ($flag) { $r->loadGet("/health"); }',
+    'alias' => '$other = $r; $other->loadGet("/health");',
+    'missing handler' => '$app = new \Example\App; $app->get("/health");',
+] as $label => $code) {
+    $result = $instanceResult($init . $code, $instance);
+    check(($result['state'] ?? null) === 'partial' && $result['facts'] === [], "partial instance routes on {$label}");
+}
+foreach ([
+    ['files' => []],
+    ['classes' => (object) []],
+    ['classes' => ['C' => ['methods' => ['load' => 'invalid']]]],
+    ['classes' => ['C' => ['methods' => ['get' => 'GET', 'GET' => 'POST']]]],
+    ['chain' => ['only' => 'invalid']],
+] as $invalidBinding) {
+    $badPack = $instance;
+    $badPack['rules']['bindings']['php.instance-router/v1'] = $invalidBinding + $instance['rules']['bindings']['php.instance-router/v1'];
+    check(($instanceResult('', $badPack)['state'] ?? null) === 'partial', 'invalid instance profile rejected before scanning');
+}
 
 fwrite(STDOUT, json_encode([
     'suite' => 'php-runtime',

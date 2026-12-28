@@ -1,11 +1,12 @@
 {
   "schema": "lekalo/package/v1",
   "id": "lekalo-php",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "kind": "runtime",
   "files": [
     "runtime/check.php",
-    "runtime/attribute-routes.php"
+    "runtime/attribute-routes.php",
+    "runtime/instance-routes.php"
   ],
   "command": [
     "php",
