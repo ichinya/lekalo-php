@@ -18,7 +18,7 @@ function check(bool $ok, string $label): void
     }
 }
 
-function invoke_runtime(string $operation, array $input = []): array
+function invoke_runtime(string $operation, array $input = [], ?string $memoryLimit = null): array
 {
     $script = dirname(__DIR__) . '/runtime/check.php';
     $request = [
@@ -27,8 +27,13 @@ function invoke_runtime(string $operation, array $input = []): array
         'operation' => $operation,
         'input' => (object) $input,
     ];
+    $command = [PHP_BINARY, '-n'];
+    if ($memoryLimit !== null) {
+        array_push($command, '-d', "memory_limit=$memoryLimit");
+    }
+    $command[] = $script;
     $process = proc_open(
-        [PHP_BINARY, '-n', $script],
+        $command,
         [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
         $pipes
     );
@@ -120,7 +125,7 @@ $descResult = $desc['body']['result'] ?? [];
 $descKeys = array_keys($descResult);
 sort($descKeys);
 check($descKeys === ['binding_apis', 'capabilities', 'id', 'operations', 'rules_api', 'version'], 'describe has strict protocol key set');
-check($descResult['id'] === 'lekalo-php' && $descResult['version'] === '0.4.0', 'describe identity matches manifest');
+check($descResult['id'] === 'lekalo-php' && $descResult['version'] === '0.4.1', 'describe identity matches manifest');
 check(in_array('http.routes/v1', $descResult['capabilities'], true), 'describe advertises http.routes/v1');
 check(in_array('source.declarations/v1', $descResult['capabilities'], true), 'describe advertises source.declarations/v1');
 check($descResult['operations'] === ['check', 'target.version'], 'describe advertises check and target.version');
@@ -595,6 +600,70 @@ foreach ([
     $badPack['rules']['bindings']['php.instance-router/v1'] = $invalidBinding + $instance['rules']['bindings']['php.instance-router/v1'];
     check(($instanceResult('', $badPack)['state'] ?? null) === 'partial', 'invalid instance profile rejected before scanning');
 }
+
+// Top-level declarations have no trailing semicolon. Their bodies are not
+// registrations and must not consume the next assignment or router call.
+$result = $instanceResult(<<<'PHP'
+use Example\Router;
+function &helper() { $r = new Router; $r->loadGet('/hidden'); return $r; }
+$r = new Router();
+#[Example]
+final class Controller {
+    public function hidden() { $r = new Router(); $r->loadGet('/nested'); }
+}
+$r->loadGet('/health');
+PHP, $instance);
+check(($result['facts']['instance']['routes-check']['routes'] ?? null) === [
+    ['method' => 'GET', 'path' => '/health'],
+], 'instance routes survive adjacent helper declarations');
+
+$source = '<?php $r = new \Example\Router; $r->loadGet("/z"); $r->loadGet("/z");';
+$files = [
+    ['path' => 'config/routes.php', 'content' => $source],
+    ['path' => 'routes/web.php', 'content' => '<?php use Illuminate\Support\Facades\Route; Route::post("/a", "save");'],
+];
+$mixed = invoke_runtime('check', [
+    'files' => $files,
+    'rules' => [$shared, $instance, laravel_pack()],
+])['body']['result']['facts'] ?? [];
+check(($mixed['shared']['routes-check']['routes'] ?? null) === [
+    ['method' => 'POST', 'path' => '/a'],
+    ['method' => 'GET', 'path' => '/z'],
+    ['method' => 'GET', 'path' => '/z'],
+], 'shared facts preserve duplicates and global order regardless of pack order');
+check(count($mixed['instance']['routes-check']['routes'] ?? []) === 2, 'shared routes do not leak into bound packs');
+
+$files[] = ['path' => 'src/Unrelated.PHP', 'content' => '<?php function unfinished('];
+foreach ([[], [$instance]] as $packs) {
+    $reply = invoke_runtime('check', ['target_version' => '8.0', 'files' => $files, 'rules' => $packs]);
+    check(($reply['body']['result']['state'] ?? null) === 'partial', 'target version checks syntax outside bindings');
+}
+$reply = invoke_runtime('check', ['files' => $files, 'rules' => [$instance]]);
+check(($reply['body']['result']['state'] ?? null) === 'complete', 'unrequested PHP files are not parsed');
+
+$reply = invoke_runtime('check', [
+    'target_version' => '8.0', 'rules' => [],
+    'files' => [['path' => 'src/Unbound.php', 'content' => '<?php enum State { case Done; }']],
+]);
+check(($reply['body']['result']['state'] ?? null) === 'partial', 'version-only scan still rejects unsupported tokens');
+
+// Combined route/target/declaration requests should fit in the child budget
+// even when retaining all token streams would exceed it.
+$files = [['path' => 'config/routes.php', 'content' => $source]];
+for ($i = 399; $i >= 0; --$i) {
+    $files[] = [
+        'path' => sprintf('src/C%03d.php', $i),
+        'content' => '<?php class C' . $i . ' { function save() {' . str_repeat('$item = $id + 123;', 100) . '} }',
+    ];
+}
+$bulk = invoke_runtime('check', [
+    'files' => $files, 'rules' => [$instance, decl_pack()], 'target_version' => '8.0',
+], '32M');
+$rows = $bulk['body']['result']['facts']['php-declarations']['decls']['declarations'] ?? [];
+check(count($rows) === 800 && $rows[0]['name'] === 'C0' && $rows[798]['name'] === 'C399',
+    'bounded token memory and stable declaration order across 401 files');
+check(count($bulk['body']['result']['facts']['instance']['routes-check']['routes'] ?? []) === 2,
+    'route facts remain intact during the bounded declaration scan');
 
 fwrite(STDOUT, json_encode([
     'suite' => 'php-runtime',

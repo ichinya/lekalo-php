@@ -83,17 +83,23 @@ function instance_arguments(array $tokens, int &$i): array
     return $args;
 }
 
-function instance_registration(array $statement, array $profile, array $chain, array &$routes): void
-{
+function instance_registration(
+    array $tokens,
+    int &$i,
+    array $profile,
+    array $chain,
+    array &$routes
+): void {
     [$methods, $minimum] = $profile;
-    $name = strtolower($statement[2][1] ?? '');
+    $name = strtolower($tokens[$i + 2][1] ?? '');
     if (!array_key_exists($name, $methods)) {
         throw new UnexpectedValueException('unknown-router-call');
     }
-    $i = 3;
-    $args = instance_arguments($statement, $i);
+    $i += 3;
+    $args = instance_arguments($tokens, $i);
     $verb = $methods[$name];
-    if ($verb === 'ignore' && ($statement[$i][1] ?? null) === ';') {
+    if ($verb === 'ignore' && ($tokens[$i][1] ?? null) === ';') {
+        ++$i;
         return;
     }
     if ($verb === 'ignore' || count($args) < $minimum || count($args[0]) !== 1) {
@@ -104,19 +110,20 @@ function instance_registration(array $statement, array $profile, array $chain, a
     if (is_int($verb) && isset($args[$verb])) {
         $verbs = instance_verbs($args[$verb]);
     }
-    while (($statement[$i][0] ?? null) === T_OBJECT_OPERATOR) {
-        $action = $chain[strtolower($statement[$i + 1][1] ?? '')] ?? null;
+    while (($tokens[$i][0] ?? null) === T_OBJECT_OPERATOR) {
+        $action = $chain[strtolower($tokens[$i + 1][1] ?? '')] ?? null;
         $i += 2;
-        $params = instance_arguments($statement, $i);
+        $params = instance_arguments($tokens, $i);
         if ($action === 'methods' && count($params) === 1) {
             $verbs = instance_verbs($params[0]);
         } elseif ($action !== 'metadata' || count($params) !== 1) {
             throw new UnexpectedValueException('instance-chain');
         }
     }
-    if (($statement[$i][1] ?? null) !== ';' || $i !== count($statement) - 1) {
+    if (($tokens[$i][1] ?? null) !== ';') {
         throw new UnexpectedValueException('instance-statement');
     }
+    ++$i;
     // A registration without explicit constraints does not prove a specific verb.
     foreach ($verbs as $method) {
         $routes[] = ['method' => $method, 'path' => $path];
@@ -143,8 +150,18 @@ function instance_routes(array $tokens, array $profiles, array $chain): array
             $aliases = $instances = [];
             continue;
         }
+        $var = $tokens[$i][1];
+        if ($id === T_VARIABLE && isset($instances[$var]) && ($tokens[$i + 1][0] ?? null) === T_OBJECT_OPERATOR) {
+            instance_registration($tokens, $i, $instances[$var], $chain, $routes);
+            continue;
+        }
+        if (in_array($id, [T_RETURN, T_EXIT, T_THROW], true)) {
+            break;
+        }
+        if (skip_route_declaration($tokens, $i)) {
+            continue;
+        }
         $statement = skip_statement_tokens($tokens, $i);
-        $var = $statement[0][1];
         if ($id === T_VARIABLE && ($statement[1][1] ?? null) === '=') {
             unset($instances[$var]);
             if (($statement[2][0] ?? null) === T_NEW && isset($statement[3]) && is_name_token($statement[3])) {
@@ -158,13 +175,6 @@ function instance_routes(array $tokens, array $profiles, array $chain): array
                     continue;
                 }
             }
-        }
-        if ($id === T_VARIABLE && isset($instances[$var]) && ($statement[1][0] ?? null) === T_OBJECT_OPERATOR) {
-            instance_registration($statement, $instances[$var], $chain, $routes);
-            continue;
-        }
-        if (in_array($id, [T_RETURN, T_EXIT, T_THROW], true)) {
-            break;
         }
         // Never reuse a receiver after an ambiguous write, alias or conditional call.
         foreach ($statement as [$type, $text]) {

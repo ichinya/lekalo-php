@@ -33,27 +33,29 @@ function supports_target_version(mixed $version): bool
 
 /**
  * Lex PHP source with syntax validation (TOKEN_PARSE) and optional target-version
- * compatibility checks. Returns list of [token_id, text] pairs.
+ * compatibility checks. Validation-only calls skip the normalized token list.
  *
  * @return list<array{0: int, 1: string}>
  */
-function php_lex(string $source, ?string $targetVersion = null): array
+function php_lex(string $source, ?string $targetVersion = null, bool $collect = true): array
 {
     ensure_tokenizer();
-    $rejectPhp81 = $targetVersion !== null && version_compare($targetVersion, '8.1', '<');
+    $raw = token_get_all($source, TOKEN_PARSE);
+    $rejectPhp81 = PHP_VERSION_ID >= 80100 && $targetVersion !== null && version_compare($targetVersion, '8.1', '<');
+    if (!$collect && !$rejectPhp81) {
+        return [];
+    }
     $tokens = [];
-    foreach (token_get_all($source, TOKEN_PARSE) as $token) {
+    foreach ($raw as $token) {
         if (is_array($token)) {
             $id = $token[0];
-            $text = $token[1];
-            if ($rejectPhp81 && ((defined('T_ENUM') && $id === T_ENUM) || (defined('T_READONLY') && $id === T_READONLY))) {
+            if ($rejectPhp81 && ($id === T_ENUM || $id === T_READONLY)) {
                 throw new UnexpectedValueException('target-version-syntax');
             }
-            if (in_array($id, [T_OPEN_TAG, T_CLOSE_TAG, T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) {
-                continue;
+            if ($collect && !in_array($id, [T_OPEN_TAG, T_CLOSE_TAG, T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) {
+                $tokens[] = [$id, $token[1]];
             }
-            $tokens[] = [$id, $text];
-        } else {
+        } elseif ($collect) {
             $tokens[] = [0, $token];
         }
     }
@@ -602,6 +604,41 @@ function parse_router_chain(
     array_push($routes, ...$pendingRoutes);
 }
 
+// Named helpers and types introduce separate scopes. Their closing brace
+// terminates the declaration without consuming the next route statement.
+function skip_route_declaration(array $tokens, int &$i): bool
+{
+    $id = $tokens[$i][0];
+    if ($id === T_ATTRIBUTE) {
+        skip_balanced($tokens, $i, '[', ']');
+        return true;
+    }
+    if ($id === T_FUNCTION) {
+        $name = $i + 1;
+        if (($tokens[$name][1] ?? null) === '&') {
+            ++$name;
+        }
+        if (($tokens[$name][0] ?? null) !== T_STRING) {
+            return false;
+        }
+        $i = $name + 1;
+        skip_balanced($tokens, $i, '(', ')');
+    } elseif (!in_array($id, [T_CLASS, T_INTERFACE, T_TRAIT, T_FINAL, T_ABSTRACT], true)
+        && !(defined('T_ENUM') && $id === T_ENUM)
+        && !(defined('T_READONLY') && $id === T_READONLY)) {
+        return false;
+    }
+    while (isset($tokens[$i]) && !token_opens($tokens[$i], '{') && $tokens[$i][1] !== ';') {
+        ++$i;
+    }
+    if (($tokens[$i][1] ?? null) === ';') {
+        ++$i;
+    } else {
+        skip_balanced($tokens, $i, '{', '}');
+    }
+    return true;
+}
+
 function read_route_statements(
     array $tokens,
     object $binding,
@@ -624,11 +661,7 @@ function read_route_statements(
             continue;
         }
 
-        // Skip leading attributes on declarations.
-        if ($id === T_ATTRIBUTE) {
-            while ($i < $count && $tokens[$i][0] === T_ATTRIBUTE) {
-                skip_balanced($tokens, $i, '[', ']');
-            }
+        if (skip_route_declaration($tokens, $i)) {
             continue;
         }
 
@@ -667,45 +700,6 @@ function read_route_statements(
         if ($id === T_USE) {
             parse_use_statement($tokens, $i, $aliases);
             continue;
-        }
-
-        // Skip class / interface / trait / enum declarations cleanly.
-        $isTypeStart = in_array($id, [T_CLASS, T_INTERFACE, T_TRAIT, T_FINAL, T_ABSTRACT], true)
-            || (defined('T_ENUM') && $id === T_ENUM)
-            || (defined('T_READONLY') && $id === T_READONLY);
-        if ($isTypeStart) {
-            while ($i < $count && !token_opens($tokens[$i], '{') && $tokens[$i][1] !== ';') {
-                ++$i;
-            }
-            if ($i < $count && token_opens($tokens[$i], '{')) {
-                skip_balanced($tokens, $i, '{', '}');
-            } elseif ($i < $count) {
-                ++$i;
-            }
-            continue;
-        }
-
-        // Skip named helper function definitions cleanly.
-        if ($id === T_FUNCTION) {
-            $nextIdx = $i + 1;
-            if (($tokens[$nextIdx][1] ?? null) === '&'
-                || (defined('T_AMPERSAND_FOLLOWED_BY_VAR_OR_VARARG') && ($tokens[$nextIdx][0] ?? 0) === T_AMPERSAND_FOLLOWED_BY_VAR_OR_VARARG)
-                || (defined('T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG') && ($tokens[$nextIdx][0] ?? 0) === T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG)) {
-                ++$nextIdx;
-            }
-            if (isset($tokens[$nextIdx]) && $tokens[$nextIdx][0] === T_STRING) {
-                $i = $nextIdx + 1;
-                skip_balanced($tokens, $i, '(', ')');
-                while ($i < $count && !token_opens($tokens[$i], '{') && $tokens[$i][1] !== ';') {
-                    ++$i;
-                }
-                if ($i < $count && token_opens($tokens[$i], '{')) {
-                    skip_balanced($tokens, $i, '{', '}');
-                } elseif ($i < $count) {
-                    ++$i;
-                }
-                continue;
-            }
         }
 
         // Control-flow blocks: refuse honestly if they contain router registrations, otherwise skip.
@@ -801,9 +795,9 @@ function validate_attribute_binding(mixed $binding): void
     }
 }
 
-function read_routes(array $tokens, object $binding): array
+function read_routes(array $tokens, object $binding, ?array $methodsMap = null): array
 {
-    $methodsMap = validate_static_binding($binding);
+    $methodsMap ??= validate_static_binding($binding);
     $aliases = [];
     $namespace = '';
     $routes = [];
@@ -932,141 +926,121 @@ function extract_declarations(string $path, array $tokens): array
     return $declarations;
 }
 
-function evaluate_routes_for_bindings(
-    array $files,
-    object $bindings,
-    array &$tokenCache,
-    ?string $targetVersion
-): array {
-    $staticBinding = $bindings->{'php.static-router/v1'} ?? null;
-    $attributeBinding = $bindings->{'php.attribute-router/v1'} ?? null;
-    $instanceBinding = $bindings->{'php.instance-router/v1'} ?? null;
-    $routes = [];
-    if ($staticBinding !== null) {
-        $methodsMap = validate_static_binding($staticBinding);
-        foreach ($files as $file) {
-            if (!matches_binding_files($file->path, $staticBinding->files)) {
-                continue;
-            }
-            $tokens = $tokenCache[$file->path] ??= php_lex($file->content, $targetVersion);
-            $aliases = [];
-            $namespace = '';
-            read_route_statements($tokens, $staticBinding, $methodsMap, $aliases, $namespace, '', $routes);
-        }
+/** @return list<array{0: list<string>, 1: Closure}> */
+function route_readers(object $bindings): array
+{
+    $readers = [];
+    $static = $bindings->{'php.static-router/v1'} ?? null;
+    if ($static !== null) {
+        $methods = validate_static_binding($static);
+        $readers[] = [$static->files, static fn(array $tokens): array => read_routes($tokens, $static, $methods)];
     }
-    if ($attributeBinding !== null) {
-        validate_attribute_binding($attributeBinding);
+    $attribute = $bindings->{'php.attribute-router/v1'} ?? null;
+    if ($attribute !== null) {
+        validate_attribute_binding($attribute);
         require_once __DIR__ . '/attribute-routes.php';
-        foreach ($files as $file) {
-            if (!matches_binding_files($file->path, $attributeBinding->files)) {
-                continue;
-            }
-            $tokens = $tokenCache[$file->path] ??= php_lex($file->content, $targetVersion);
-            array_push($routes, ...attribute_routes($tokens, $attributeBinding));
-        }
+        $readers[] = [$attribute->files, static fn(array $tokens): array => attribute_routes($tokens, $attribute)];
     }
-    if ($instanceBinding !== null) {
+    $instance = $bindings->{'php.instance-router/v1'} ?? null;
+    if ($instance !== null) {
         require_once __DIR__ . '/instance-routes.php';
-        [$profiles, $chain] = instance_profiles($instanceBinding);
-        foreach ($files as $file) {
-            if (!matches_binding_files($file->path, $instanceBinding->files)) {
-                continue;
-            }
-            $tokens = $tokenCache[$file->path] ??= php_lex($file->content, $targetVersion);
-            array_push($routes, ...instance_routes($tokens, $profiles, $chain));
-        }
+        [$profiles, $chain] = instance_profiles($instance);
+        $readers[] = [$instance->files, static fn(array $tokens): array => instance_routes($tokens, $profiles, $chain)];
     }
+    return $readers;
+}
+
+function sort_routes(array &$routes): void
+{
     usort($routes, static fn(array $a, array $b): int =>
-        [$a['path'], $a['method']] <=> [$b['path'], $b['method']]);
+        ($a['path'] <=> $b['path']) ?: ($a['method'] <=> $b['method']));
+}
+
+function shared_routes(array $packRoutes): array
+{
+    if (!$packRoutes) {
+        throw new UnexpectedValueException('missing-reader-binding');
+    }
+    if (count($packRoutes) === 1) {
+        return reset($packRoutes);
+    }
+    $routes = array_merge(...array_values($packRoutes));
+    sort_routes($routes);
     return $routes;
 }
 
 function contract_facts(object $input): object
 {
-    $targetVersion = null;
-    if (isset($input->target_version)) {
-        if (!supports_target_version($input->target_version)) {
-            throw new UnexpectedValueException('target-version-unsupported');
-        }
-        $targetVersion = $input->target_version;
+    $targetVersion = $input->target_version ?? null;
+    if ($targetVersion !== null && !supports_target_version($targetVersion)) {
+        throw new UnexpectedValueException('target-version-unsupported');
     }
 
+    if ($input->rules === [] && $targetVersion === null) {
+        return new stdClass();
+    }
     $files = $input->files ?? [];
-    $tokenCache = [];
-
-    if ($targetVersion !== null) {
-        foreach ($files as $file) {
-            if (str_ends_with(strtolower($file->path), '.php')) {
-                $tokenCache[$file->path] = php_lex($file->content, $targetVersion);
+    $readers = $packRoutes = $declarations = [];
+    $needDeclarations = false;
+    foreach ($input->rules as $index => $pack) {
+        $requires = $pack->rules->requires ?? null;
+        if (!is_array($requires) || !$requires) {
+            throw new UnexpectedValueException('missing-requires');
+        }
+        $needDeclarations = $needDeclarations || in_array('source.declarations/v1', $requires, true);
+        $bindings = $pack->rules->bindings ?? null;
+        if (is_object($bindings)) {
+            foreach (route_readers($bindings) as [$patterns, $read]) {
+                $readers[] = [$index, $patterns, $read];
+                $packRoutes[$index] = [];
             }
         }
     }
 
-    $facts = new stdClass();
-    if ($input->rules === []) {
-        return $facts;
+    // All consumers of a file share its tokens. Only facts survive the iteration.
+    if ($needDeclarations) {
+        usort($files, static fn(object $a, object $b): int => strcmp($a->path, $b->path));
     }
-
-    $declarations = null;
-    $getDeclarations = static function () use (&$declarations, $files, &$tokenCache, $targetVersion): array {
-        if ($declarations !== null) {
-            return $declarations;
-        }
-        $sorted = $files;
-        usort($sorted, static fn(object $a, object $b): int => strcmp($a->path, $b->path));
-        $rows = [];
-        foreach ($sorted as $file) {
-            if (!str_ends_with(strtolower($file->path), '.php')) {
-                continue;
+    foreach ($files as $file) {
+        $tokens = null;
+        foreach ($readers as [$index, $patterns, $read]) {
+            if (matches_binding_files($file->path, $patterns)) {
+                $tokens ??= php_lex($file->content, $targetVersion);
+                foreach ($read($tokens) as $route) {
+                    $packRoutes[$index][] = $route;
+                }
             }
-            $tokens = $tokenCache[$file->path] ??= php_lex($file->content, $targetVersion);
+        }
+        if (!str_ends_with(strtolower($file->path), '.php')) {
+            continue;
+        }
+        if ($needDeclarations) {
+            $tokens ??= php_lex($file->content, $targetVersion);
             foreach (extract_declarations($file->path, $tokens) as $decl) {
-                $rows[] = $decl;
-                if (count($rows) > 10000) {
+                $declarations[] = $decl;
+                if (count($declarations) > 10000) {
                     throw new UnexpectedValueException('declaration-limit');
                 }
             }
-        }
-        $declarations = $rows;
-        return $declarations;
-    };
-
-    // Pre-evaluate every pack that declares its own route reader binding so
-    // portable rules packs without PHP bindings can share component routes.
-    $packRoutes = [];
-    $sharedRoutes = [];
-    $hasAnyRouteBinding = false;
-
-    foreach ($input->rules as $index => $pack) {
-        $bindings = $pack->rules->bindings ?? null;
-        if (isset($bindings->{'php.static-router/v1'}) || isset($bindings->{'php.attribute-router/v1'})
-            || isset($bindings->{'php.instance-router/v1'})) {
-            $hasAnyRouteBinding = true;
-            $extracted = evaluate_routes_for_bindings($files, $bindings, $tokenCache, $targetVersion);
-            $packRoutes[$index] = $extracted;
-            array_push($sharedRoutes, ...$extracted);
+        } elseif ($targetVersion !== null && $tokens === null) {
+            // Validate syntax even for files outside all configured route paths.
+            php_lex($file->content, $targetVersion, collect: false);
         }
     }
-    usort($sharedRoutes, static fn(array $a, array $b): int =>
-        [$a['path'], $a['method']] <=> [$b['path'], $b['method']]);
+    unset($tokens);
+    foreach (array_keys($packRoutes) as $index) {
+        sort_routes($packRoutes[$index]);
+    }
 
+    $facts = new stdClass();
+    $sharedRoutes = null;
     foreach ($input->rules as $index => $pack) {
-        $requires = $pack->rules->requires ?? [];
-        if (!is_array($requires) || $requires === []) {
-            throw new UnexpectedValueException('missing-requires');
-        }
         $value = [];
-        foreach ($requires as $capability) {
+        foreach ($pack->rules->requires as $capability) {
             if ($capability === 'http.routes/v1') {
-                if (array_key_exists($index, $packRoutes)) {
-                    $value['routes'] = $packRoutes[$index];
-                } elseif ($hasAnyRouteBinding) {
-                    $value['routes'] = $sharedRoutes;
-                } else {
-                    throw new UnexpectedValueException('missing-reader-binding');
-                }
+                $value['routes'] = $packRoutes[$index] ?? ($sharedRoutes ??= shared_routes($packRoutes));
             } elseif ($capability === 'source.declarations/v1') {
-                $value['declarations'] = $getDeclarations();
+                $value['declarations'] = $declarations;
             } else {
                 throw new UnexpectedValueException('unsupported-capability');
             }
@@ -1090,7 +1064,7 @@ if (PHP_SAPI === 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
         if ($q->operation === 'describe') {
             $result = [
                 'id' => 'lekalo-php',
-                'version' => '0.4.0',
+                'version' => '0.4.1',
                 'capabilities' => ['http.routes/v1', 'source.declarations/v1'],
                 'operations' => ['check', 'target.version'],
                 'rules_api' => ['lekalo/contract-rules/v1'],
