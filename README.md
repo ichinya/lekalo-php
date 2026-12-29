@@ -82,15 +82,22 @@ php -n tests/composition.php
 
 ## Запуск
 
-Пакет работает со всеми актуальными версиями PHP (8.0–8.6; 8.6 — RC
-до GA). Хост-интерпретатор не нужен: матрица версий гоняется через
-официальные docker-образы.
+Матрица запускает тесты в официальных Docker-образах PHP 8.0–8.6.
+Для запуска матрицы нужны Docker и PHP CLI 8.0+ с `proc_open`.
+Если локального образа `php:8.6-cli` нет, используется тег `8.6-rc`.
+Переменная `LEKALO_DOCKER` принимает путь к исполняемому файлу или `sudo docker`.
+Без неё скрипт выбирает между Docker и запуском через sudo по результату `docker info`.
 
 ```sh
-php -n tests/protocol.php   # 152 проверки протокола и провайдерного шва
-php -n tests/analyzer.php   # 61 проверка analyzer/strict-profile
-scripts/version-matrix.sh   # обе сюиты на php 8.0…8.6 через docker
+php -n tests/protocol.php
+php -n tests/analyzer.php
+php -n tests/composition.php
+php -n scripts/version-matrix.php
+php -n scripts/version-matrix.php tests/runtime.php
 ```
+
+Без аргументов запускаются protocol, analyzer и composition. Пути к другим наборам
+задаются относительно корня пакета. Контейнер получает каталог только для чтения.
 
 Совместимость с 8.0: без `readonly`-свойств и `never` (8.1+) в
 раннтайме; `array_is_list` (8.1+) подключается guarded-полифиллом в
