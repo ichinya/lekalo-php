@@ -59,6 +59,7 @@ php -n build.php --rules ../lekalo-php-laravel \
 # Проверка сохранённых байтов без перезаписи
 php -n build.php --output /tmp/php-adapter.php --check
 php -n tests/composition.php
+php -n tests/services.php
 ```
 
 `--runtime DIR` выбирает другой runtime-пакет; `--rules DIR` можно повторить
@@ -92,11 +93,12 @@ php -n tests/composition.php
 php -n tests/protocol.php
 php -n tests/analyzer.php
 php -n tests/composition.php
+php -n tests/services.php
 php -n scripts/version-matrix.php
 php -n scripts/version-matrix.php tests/runtime.php
 ```
 
-Без аргументов запускаются protocol, analyzer и composition. Пути к другим наборам
+Без аргументов запускаются protocol, analyzer, composition и services. Пути к другим наборам
 задаются относительно корня пакета. Контейнер получает каталог только для чтения.
 
 Совместимость с 8.0: без `readonly`-свойств и `never` (8.1+) в
@@ -111,7 +113,46 @@ type-генератора целится в 8.2+ (`final readonly`) незави
 закреплённый сборщик над vendored-пакетами для совместимого Laravel-артефакта;
 список модулей и ресурсов определяется манифестами пакетов.
 
-Install the expression generator with `cargo install --locked --path crates/expressions`. Select `services.expressions/php.command: [lekalo-expressions-php]` in the project configuration, lock it, then run `lekalo expressions render FILE --target php`.
+## Сервисы PHP
+
+В [services](services/) находятся три самостоятельные программы для PHP CLI 8.0+.
+Каждая читает один запрос `lekalo/runtime/v1` со стандартного ввода и выводит JSON.
+Composer и фоновые процессы для них не нужны.
+
+- `discovery/php` распознаёт проекты по `composer.json`, `composer.lock` и `artisan`. Команды проекта не запускаются.
+- `expressions/php` генерирует PHP-код для `lekalo expressions render FILE --target php`.
+- `attachments/operations` и `attachments/routes` используют один валидатор. Он сверяет операции и маршруты Laravel с IR, транспортом, реестром ошибок и дайджестами до генерации.
+
+Скопируйте нужные файлы из `services/` в `tools/` проекта. Добавьте соответствующие
+записи в `lekalo.yaml`, заменив прежние команды. Пример для всех четырёх ролей
+
+```yaml
+schema: lekalo/runtime-config/v1
+services:
+  discovery/php:
+    command:
+      - php
+      - tools/lekalo-php-discovery.php
+  expressions/php:
+    command:
+      - php
+      - tools/lekalo-expressions-php.php
+  attachments/routes:
+    command:
+      - php
+      - tools/lekalo-laravel-attachments.php
+  attachments/operations:
+    command:
+      - php
+      - tools/lekalo-laravel-attachments.php
+```
+
+Выполните `lekalo runtime lock` и `lekalo runtime check`. При смене PHP или
+обновлении скриптов повторите эти команды. В lock-файл входят оба файла каждой команды.
+
+`php -n tests/services.php` проверяет протокол и выполнение сгенерированного кода.
+Если `LEKALO_SERVICE_REFERENCE` указывает на каталог с предыдущими исполняемыми
+файлами без расширения, тест дополнительно сверяет коды выхода и байты stdout.
 
 ## Legacy target contracts
 

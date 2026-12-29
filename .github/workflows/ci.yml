@@ -28,6 +28,7 @@ jobs:
       - run: php -n tests/protocol.php
       - run: php -n tests/analyzer.php
       - run: php -n tests/composition.php
+      - run: php -n tests/services.php
       - name: Check reproducible runtime composition
         run: |
           php -n build.php --output "$RUNNER_TEMP/adapter.php"
