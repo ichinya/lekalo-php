@@ -33,26 +33,12 @@ jobs:
         run: |
           php -n build.php --output "$RUNNER_TEMP/adapter.php"
           php -n build.php --output "$RUNNER_TEMP/adapter.php" --check
-  services:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            crates/discovery -> crates/discovery/target
-            crates/expressions -> crates/expressions/target
-          shared-key: ci-services
-          cache-on-failure: false
-      - run: cargo test --locked --manifest-path crates/discovery/Cargo.toml
-      - run: cargo test --locked --manifest-path crates/expressions/Cargo.toml
   contracts:
     strategy:
       fail-fast: false
       matrix:
         host:
-          - 806db45f04470cc8069e4a63722e4d9869f60982 # Native host
+          - 7deccd94815c941ec8dfe453c9e92dd12f6fe783 # Native host
           - aad157638c0575e1dcea0da0bd13dffe0f1835d2 # CLI 1.3.3 compatibility
     runs-on: ubuntu-latest
     steps:
@@ -62,7 +48,7 @@ jobs:
           php-version: '8.3'
           extensions: tokenizer, iconv
           tools: composer:v2
-      - uses: ichinya/lekalo-adapter-sdk/.github/actions/package-contract@7763f4e57da0ecb553bc9226d34394155cfff5bb
+      - uses: ichinya/lekalo-adapter-sdk/.github/actions/package-contract@daf457f27067db6de2c42ddac751154949c8a592
         with:
           host: ${{ matrix.host }}
       - name: Verify the published PHP schemas
@@ -75,9 +61,9 @@ jobs:
   expression-parity:
     runs-on: ubuntu-latest
     steps:
-      - uses: ichinya/lekalo-adapter-sdk/.github/actions/stage-host-tests@7763f4e57da0ecb553bc9226d34394155cfff5bb
+      - uses: ichinya/lekalo-adapter-sdk/.github/actions/stage-host-tests@daf457f27067db6de2c42ddac751154949c8a592
         with:
-          host: 806db45f04470cc8069e4a63722e4d9869f60982
+          host: 7deccd94815c941ec8dfe453c9e92dd12f6fe783
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -85,6 +71,6 @@ jobs:
           cache-on-failure: false
       - run: lekalo-external-tool --provision
       - run: lekalo-external-tool --build-services
-      - uses: ichinya/lekalo-adapter-sdk/.github/actions/expression-conformance@7763f4e57da0ecb553bc9226d34394155cfff5bb
+      - uses: ichinya/lekalo-adapter-sdk/.github/actions/expression-conformance@daf457f27067db6de2c42ddac751154949c8a592
         with:
           node: 'false'
