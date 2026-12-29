@@ -1,5 +1,4 @@
 [
-  "crates/lekalo-core/tests/php_runtime_confinement.rs",
   "scripts/test-mago-integration.php",
   "tests/fixtures/mago"
 ]
