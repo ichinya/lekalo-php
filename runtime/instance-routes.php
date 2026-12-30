@@ -161,7 +161,7 @@ function instance_routes(array $tokens, array $profiles, array $chain): array
         if (skip_route_declaration($tokens, $i)) {
             continue;
         }
-        $statement = skip_statement_tokens($tokens, $i);
+        $statement = skip_route_control($tokens, $i) ?? skip_statement_tokens($tokens, $i);
         if ($id === T_VARIABLE && ($statement[1][1] ?? null) === '=') {
             unset($instances[$var]);
             if (($statement[2][0] ?? null) === T_NEW && isset($statement[3]) && is_name_token($statement[3])) {

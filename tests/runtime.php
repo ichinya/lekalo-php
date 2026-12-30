@@ -251,8 +251,34 @@ $expectedLaravel = [
 ];
 check($extractedLaravel === $expectedLaravel, 'real-world Laravel routes, prefixes, groups, and chains extracted accurately');
 
+$staticResult = static function (string $code): array {
+    $reply = invoke_runtime('check', [
+        'component' => 'api',
+        'files' => [['path' => 'routes/api.php', 'content' => '<?php ' . $code]],
+        'rules' => [laravel_pack()],
+    ]);
+    return $reply['body']['result']['facts']['lekalo-php-laravel']['routes-check']['routes'] ?? [];
+};
+$facade = 'use Illuminate\Support\Facades\Route; ';
+$visible = 'Route::get("/visible", fn () => "ok"); ';
+$hidden = 'Route::get("/hidden", fn () => "no"); ';
+$onlyVisible = [['method' => 'GET', 'path' => '/visible']];
+foreach (['return;', 'throw new Exception();', 'exit(1);'] as $stop) {
+    check($staticResult($facade . $visible . $stop . $hidden) === $onlyVisible, "stop after {$stop}");
+}
+check($staticResult($facade . 'Route::group(function () { return; ' . $hidden . '});' . $visible) === $onlyVisible,
+    'return in group stops only the callback');
+check($staticResult('namespace One {' . $facade . $visible . 'return;} namespace Two {' . $facade . $hidden . '}')
+    === $onlyVisible, 'return leaves the file across namespace blocks');
+check($staticResult('namespace One; ' . $facade . 'namespace Two; class Route {} ' . $hidden
+    . 'namespace Three; ' . $facade . $visible) === $onlyVisible, 'static aliases are local to a namespace');
+check($staticResult('namespace One {' . $facade . $visible . '} namespace Two {class Route {} ' . $hidden . '}')
+    === $onlyVisible, 'static aliases are local to a namespace block');
+
 // Honest rejection of computed/dynamic route paths, prefixes, and conditional routes.
 $badLaravelCases = [
+    'conditional-return' => '<?php ' . $facade . 'if ($flag) { return; } ' . $hidden,
+    'return-expression' => '<?php ' . $facade . 'return ' . $visible,
     'variable-path' => "<?php use Illuminate\\Support\\Facades\\Route; Route::get(\$path, fn () => 'ok');",
     'concat-path' => "<?php use Illuminate\\Support\\Facades\\Route; Route::get('/a' . '/b', fn () => 'ok');",
     'interpolated-path' => "<?php use Illuminate\\Support\\Facades\\Route; Route::get(\"/users/\$id\", fn () => 'ok');",
@@ -390,6 +416,23 @@ check(
     ],
     'attribute paths preserve trailing and interior slashes'
 );
+
+$attrImport = 'use Symfony\Component\Routing\Attribute\Route; ';
+$localController = 'class Route {} class Local { #[Route("/hidden", methods: ["GET"])] public function get() {} }';
+$realController = 'class Real { #[Route("/visible", methods: ["GET"])] public function get() {} }';
+foreach ([
+    'statement' => 'namespace One; ' . $attrImport . 'namespace Two; ' . $localController
+        . ' namespace Three; ' . $attrImport . $realController,
+    'block' => 'namespace One {' . $attrImport . $realController . '} namespace Two {' . $localController . '}',
+] as $style => $source) {
+    $reply = invoke_runtime('check', [
+        'component' => 'api',
+        'files' => [['path' => 'src/Controller/Example.php', 'content' => '<?php ' . $source]],
+        'rules' => [symfony_pack()],
+    ]);
+    check(($reply['body']['result']['facts']['lekalo-php-symfony']['attr-routes']['routes'] ?? null) === $onlyVisible,
+        "attribute aliases are local to a namespace {$style}");
+}
 
 // Custom attribute binding keys (`path_arg`, `methods_arg`, `default_methods`).
 $customAttrSource = <<<'PHP'
@@ -563,6 +606,17 @@ foreach (['instance', 'shared'] as $name) {
     check(($result['facts'][$name]['routes-check']['routes'] ?? null) === $expected, "instance routes for {$name}");
 }
 $init = '$r = new \Example\Router(); ';
+foreach ([
+    'if' => 'if (true) { $debug = true; }',
+    'elseif' => 'if ($flag) {} elseif ($other) { $debug = true; } else { $debug = false; }',
+    'nested' => 'if ($flag) if ($nested) { $debug = true; }',
+    'try' => 'try { log_debug(); } catch (Exception $e) { log_error($e); } finally {}',
+    'loop' => 'foreach ($items as $item) { log_item($item); }',
+] as $label => $prefix) {
+    $result = $instanceResult($prefix . $init . '$r->loadGet("/visible");', $instance);
+    check(($result['facts']['instance']['routes-check']['routes'] ?? null) === $onlyVisible,
+        "instance assignment survives preceding {$label} block");
+}
 foreach ([
     'foreign class' => '$r = new Router; $r->loadGet("/health");',
     'different variable' => $init . '$other->loadGet("/health");',

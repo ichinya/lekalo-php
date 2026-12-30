@@ -428,10 +428,11 @@ function attr_read_statements(
             }
             if (($tokens[$i][1] ?? null) === ';') {
                 $namespace = $ns;
+                $imports = [];
                 ++$i;
             } elseif (($tokens[$i][1] ?? null) === '{') {
                 $body = capture_balanced($tokens, $i, '{', '}');
-                attr_read_statements($body, $targetClass, $imports, $ns, $pathArg, $methodsArg, $defaultMethods, $routes);
+                attr_read_statements($body, $targetClass, [], $ns, $pathArg, $methodsArg, $defaultMethods, $routes);
             } else {
                 throw new UnexpectedValueException('unsupported-controller');
             }

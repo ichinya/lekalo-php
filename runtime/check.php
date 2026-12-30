@@ -484,6 +484,42 @@ function skip_statement_tokens(array $tokens, int &$i): array
     return array_slice($tokens, $start, $i - $start);
 }
 
+// Consume one control-flow clause at a time, leaving each else/catch/finally
+// and the first statement after the block for the next iteration.
+function skip_route_control(array $tokens, int &$i): ?array
+{
+    $start = $i;
+    $headers = [T_IF, T_ELSEIF, T_FOR, T_FOREACH, T_WHILE, T_SWITCH, T_CATCH];
+    while (isset($tokens[$i])) {
+        $id = $tokens[$i][0];
+        if (in_array($id, $headers, true)) {
+            ++$i;
+            skip_balanced($tokens, $i, '(', ')');
+        } elseif (in_array($id, [T_ELSE, T_DO, T_TRY, T_FINALLY], true)) {
+            ++$i;
+        } else {
+            break;
+        }
+    }
+    if ($i === $start) {
+        return null;
+    }
+    if (($tokens[$i][1] ?? null) === '{') {
+        skip_balanced($tokens, $i, '{', '}');
+    } elseif (($tokens[$i][1] ?? null) === ':') {
+        throw new UnexpectedValueException('alternative-control-syntax');
+    } else {
+        skip_statement_tokens($tokens, $i);
+    }
+    $clause = array_slice($tokens, $start, $i - $start);
+    foreach ($clause as [$id]) {
+        if (in_array($id, [T_RETURN, T_THROW, T_EXIT], true)) {
+            throw new UnexpectedValueException('conditional-termination');
+        }
+    }
+    return $clause;
+}
+
 function parse_router_chain(
     array $tokens,
     int &$i,
@@ -580,7 +616,11 @@ function parse_router_chain(
             } else {
                 throw new UnexpectedValueException('group');
             }
-            read_route_statements($body, $binding, $methodsMap, $aliases, $namespace, $groupPrefix, $routes);
+            $stop = read_route_statements($body, $binding, $methodsMap, $aliases, $namespace, $groupPrefix, $routes);
+            // A return only leaves the callback. Other exits can also stop the caller.
+            if ($stop !== null && $stop !== T_RETURN) {
+                throw new UnexpectedValueException('group-termination');
+            }
             $state = 'group';
         } elseif (isset($safeModifiers[$call])) {
             if ($state !== 'builder' && $state !== 'route') {
@@ -639,6 +679,7 @@ function skip_route_declaration(array $tokens, int &$i): bool
     return true;
 }
 
+// Return the token ending this scope so namespace and declare blocks can propagate it.
 function read_route_statements(
     array $tokens,
     object $binding,
@@ -647,7 +688,7 @@ function read_route_statements(
     string &$namespace,
     string $prefix,
     array &$routes
-): void {
+): ?int {
     $targetClass = strtolower(ltrim($binding->class, '\\'));
     $i = 0;
     $count = count($tokens);
@@ -672,7 +713,10 @@ function read_route_statements(
                 ++$i;
             } elseif (($tokens[$i][1] ?? null) === '{') {
                 $body = capture_balanced($tokens, $i, '{', '}');
-                read_route_statements($body, $binding, $methodsMap, $aliases, $namespace, $prefix, $routes);
+                $stop = read_route_statements($body, $binding, $methodsMap, $aliases, $namespace, $prefix, $routes);
+                if ($stop !== null) {
+                    return $stop;
+                }
             }
             continue;
         }
@@ -685,12 +729,15 @@ function read_route_statements(
             }
             if (($tokens[$i][1] ?? null) === ';') {
                 $namespace = $ns;
+                $aliases = [];
                 ++$i;
             } elseif (($tokens[$i][1] ?? null) === '{') {
                 $body = capture_balanced($tokens, $i, '{', '}');
-                $innerAliases = $aliases;
-                $innerNs = $ns;
-                read_route_statements($body, $binding, $methodsMap, $innerAliases, $innerNs, $prefix, $routes);
+                $innerAliases = [];
+                $stop = read_route_statements($body, $binding, $methodsMap, $innerAliases, $ns, $prefix, $routes);
+                if ($stop !== null) {
+                    return $stop;
+                }
             } else {
                 throw new UnexpectedValueException('namespace');
             }
@@ -702,27 +749,8 @@ function read_route_statements(
             continue;
         }
 
-        // Control-flow blocks: refuse honestly if they contain router registrations, otherwise skip.
-        if (in_array($id, [T_IF, T_ELSEIF, T_ELSE, T_FOR, T_FOREACH, T_WHILE, T_DO, T_SWITCH, T_TRY, T_CATCH, T_FINALLY], true)) {
-            $blockStart = $i++;
-            if (in_array($id, [T_IF, T_ELSEIF, T_FOR, T_FOREACH, T_WHILE, T_SWITCH, T_CATCH], true)
-                && ($tokens[$i][1] ?? null) === '(') {
-                skip_balanced($tokens, $i, '(', ')');
-            }
-            if (($tokens[$i][1] ?? null) === '{') {
-                skip_balanced($tokens, $i, '{', '}');
-            } elseif (($tokens[$i][1] ?? null) === ':') {
-                // Alternative syntax (if (...): ... endif;): reject if router registration anywhere after.
-                $rest = array_slice($tokens, $blockStart);
-                if (contains_router_registration($rest, $targetClass, $aliases, $namespace, $methodsMap)) {
-                    throw new UnexpectedValueException('conditional-route');
-                }
-                $i = $count;
-                continue;
-            } elseif ($id !== T_DO) {
-                skip_statement_tokens($tokens, $i);
-            }
-            $skipped = array_slice($tokens, $blockStart, $i - $blockStart);
+        $skipped = skip_route_control($tokens, $i);
+        if ($skipped !== null) {
             if (contains_router_registration($skipped, $targetClass, $aliases, $namespace, $methodsMap)) {
                 throw new UnexpectedValueException('conditional-route');
             }
@@ -741,7 +769,11 @@ function read_route_statements(
         if (contains_router_registration($skipped, $targetClass, $aliases, $namespace, $methodsMap)) {
             throw new UnexpectedValueException('unsupported-route-expression');
         }
+        if (in_array($id, [T_RETURN, T_EXIT, T_THROW], true)) {
+            return $id;
+        }
     }
+    return null;
 }
 
 function validate_static_binding(mixed $binding): array
